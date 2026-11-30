@@ -161,11 +161,17 @@ fn scan_operands(pe: &Pe, instr: &Instruction, cg: &mut CallGraph) {
                 let index = instr.memory_index();
                 let disp = instr.memory_displacement64();
                 if base == Register::None && index == Register::None {
-                    // absolute `[0x...]` — a global/static data reference.
-                    // Skip absolute LEA: it materializes an address but does
-                    // not dereference it (kept out by the existing policy).
-                    if pe.section_of(disp).is_some() && instr.mnemonic() != Mnemonic::Lea {
-                        cg.globals.insert(disp);
+                    // absolute `[0x...]` — a global/static data reference,
+                    // except LEA, which materializes the in-image address
+                    // without dereferencing it. Keep that address in the
+                    // immediate-address inventory so faithful LEA ports can
+                    // spell it without misclassifying it as a global load.
+                    if pe.section_of(disp).is_some() {
+                        if instr.mnemonic() == Mnemonic::Lea {
+                            cg.imm_addrs.insert(disp);
+                        } else {
+                            cg.globals.insert(disp);
+                        }
                     }
                 } else if pe.section_of(disp).is_some() {
                     // Indexed `[base + index*scale + disp]` (or `[reg+disp]`)
