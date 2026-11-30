@@ -37,7 +37,7 @@ fn decode_all(pe: &Pe, entry: u64) -> (BTreeMap<u64, Instruction>, BTreeSet<u64>
         let Some(bytes) = pe.read(start, 32 * 64) else {
             continue;
         };
-        let mut dec = Decoder::with_ip(32, bytes, start, DecoderOptions::NONE);
+        let mut dec = Decoder::with_ip(pe.bitness(), bytes, start, DecoderOptions::NONE);
         let mut instr = Instruction::default();
         while dec.can_decode() {
             let ip = dec.ip();
@@ -580,7 +580,10 @@ fn mem_of(pe: &Pe, instr: &Instruction) -> Mem {
         }
         return Mem::Other;
     }
-    if base == Register::ESP || base == Register::EBP || base == Register::None {
+    if matches!(
+        base,
+        Register::ESP | Register::EBP | Register::SP | Register::BP | Register::None
+    ) {
         return Mem::Other;
     }
     Mem::Field(reg(base), disp)

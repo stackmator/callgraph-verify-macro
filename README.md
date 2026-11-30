@@ -2,7 +2,7 @@
 
 [![crates.io](https://img.shields.io/crates/v/callgraph-verify-macro.svg)](https://crates.io/crates/callgraph-verify-macro)
 
-⚠️ **Alpha** — 32-bit x86 PE and DOS4GW linear-executable (LE) targets are supported. x86_64, ARM, and ARM64 are planned.
+⚠️ **Alpha** — 32-bit x86 PE and DOS4GW linear-executable (LE) targets, plus flat single-CS 16-bit DOS MZ modules up to 64 KiB, are supported. General segmented MZ, x86_64, ARM, and ARM64 are not handled.
 
 Compile-time anti-hallucination call-graph verification for binary reverse-engineering rebuilds. The macro disassembles the target binary at build time and compares its call graph against your Rust function body — any invented call is a hard `compile_error!`.
 
@@ -15,9 +15,17 @@ Compile-time anti-hallucination call-graph verification for binary reverse-engin
 
 ## Architecture
 
-- **Target binary**: 32-bit x86 PE or DOS4GW LE (x86_64 / ARM / ARM64 planned)
+- **Target binary**: 32-bit x86 PE or DOS4GW LE, or a flat single-CS 16-bit MZ module (max 64 KiB)
 - **Host**: x86_64 (proc-macros always build for host; iced-x86 never enters the i686 target build)
-- **Dependencies**: Pure Rust — `iced-x86` for decoding, a hand-rolled PE32/LE parser (no `goblin`), `syn`/`quote` for macro expansion
+- **Dependencies**: Pure Rust — `iced-x86` for decoding, a hand-rolled PE32/LE/MZ parser (no `goblin`), `syn`/`quote` for macro expansion
+
+For supported MZ files, `#[origin(0xADDR)]` uses the DOS module-relative
+offset (the 16-bit IP when entry `CS` is zero), not the raw file offset. The
+parser subtracts the MZ header from file positions and decodes with 16-bit
+operand/address defaults. It currently rejects nonzero entry `CS` and modules
+larger than 64 KiB; it does not apply MZ segment relocations or model far
+control transfers. Use it for single-CS near-code analysis, not as a general
+segmented DOS loader.
 
 ## Quick Start
 
@@ -232,11 +240,11 @@ address. This does not waive call, CFG, operand, or reference checks.
 ## Requirements
 
 - Rust 1.70+ (edition 2021)
-- `TARGET_EXE` pointing to a valid 32-bit PE or DOS4GW LE binary
+- `TARGET_EXE` pointing to a valid 32-bit PE, DOS4GW LE, or supported flat MZ16 binary
 - Rebuild source tree with `#[origin]` tags for corpus resolution
 
 ---
 
 ## License
 
-MIT — see [LICENSE](./LICENSE). Alpha (`0.x`): 32-bit x86 PE and DOS4GW LE targets are supported; x86_64, ARM, and ARM64 are planned.
+MIT — see [LICENSE](./LICENSE). Alpha (`0.x`): 32-bit x86 PE and DOS4GW LE targets plus flat single-CS 16-bit MZ modules up to 64 KiB are supported; general segmented MZ, x86_64, ARM, and ARM64 are not handled.

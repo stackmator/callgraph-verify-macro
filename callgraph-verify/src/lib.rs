@@ -124,7 +124,7 @@ fn text_instruction_starts(pe: &Pe) -> TextStarts {
             Some(b) => b,
             None => return std::sync::Arc::new(std::collections::BTreeSet::new()),
         };
-        let mut dec = Decoder::with_ip(32, bytes, text_va, DecoderOptions::NONE);
+        let mut dec = Decoder::with_ip(pe.bitness(), bytes, text_va, DecoderOptions::NONE);
         let mut starts = std::collections::BTreeSet::new();
         starts.insert(text_va);
         while dec.can_decode() {
@@ -181,6 +181,26 @@ fn all_branch_targets(pe: &Pe) -> BranchTargets {
                 Some(b) => b,
                 None => return std::sync::Arc::new(std::collections::HashSet::new()),
             };
+            if pe.bitness() == 16 {
+                let mut dec =
+                    iced_x86::Decoder::with_ip(16, blob, text_va, iced_x86::DecoderOptions::NONE);
+                let mut targets = std::collections::HashSet::new();
+                while dec.can_decode() {
+                    let ins = dec.decode();
+                    if matches!(
+                        ins.flow_control(),
+                        iced_x86::FlowControl::Call
+                            | iced_x86::FlowControl::UnconditionalBranch
+                            | iced_x86::FlowControl::ConditionalBranch
+                    ) {
+                        let t = ins.near_branch_target();
+                        if t != 0 {
+                            targets.insert(t as u32);
+                        }
+                    }
+                }
+                return std::sync::Arc::new(targets);
+            }
             let starts = text_instruction_starts(pe);
             let mut targets = std::collections::HashSet::new();
             let mut i = 0;

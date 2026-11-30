@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Decode flat 16-bit DOS MZ modules up to 64 KiB. `#[origin]` addresses and
+  CLI addresses use module offsets (for a zero-CS image, the entry IP); the
+  parser reports a clear error for segmented layouts it cannot represent.
+- Use 16-bit instruction decoding, near-branch targets, stack/frame registers,
+  and 16-bit in-image address-table scans for MZ files. PE32 and LE behavior
+  remains 32-bit.
+
 ### Fixed
 
 - Stop reachable-code decoding after a direct call to a verified `POP reg; RET`

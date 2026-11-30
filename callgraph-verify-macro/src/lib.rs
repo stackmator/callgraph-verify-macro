@@ -676,7 +676,7 @@ fn verify_impl(attr: TokenStream, item: TokenStream) -> TokenStream {
         let (code, hint) = if std::path::Path::new(&exe).exists() {
             (
                 "TARGET_EXE-EXISTS-BUT-UNREADABLE",
-                "the file exists but is not a valid PE32 image; rebuild the target or \
+                "the file exists but is not a supported PE32, DOS4GW LE, or flat MZ16 image; rebuild the target or \
                  point TARGET_EXE at the correct binary",
             )
         } else {

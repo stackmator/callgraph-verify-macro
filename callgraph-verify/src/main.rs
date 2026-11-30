@@ -241,6 +241,9 @@ fn main() {
     let pe = Pe::load(exe).unwrap_or_else(|e| fatal(&e));
 
     if asm {
+        if pe.is_mz() {
+            println!("; MZ16 module offset {addr:#06x} (entry IP {:#06x}; file offset = header {:#x} + module offset)", pe.entry_point().unwrap_or(0), pe.mz_header_size().unwrap_or(0));
+        }
         print_asm(&pe, addr);
         return;
     }
@@ -281,10 +284,16 @@ fn main() {
                 for cs in &cg.call_sites {
                     let mut parts: Vec<String> = Vec::new();
                     if let Some(a) = cs.ecx {
-                        parts.push(format!("ecx={a:?}"));
+                        parts.push(format!(
+                            "{}={a:?}",
+                            if pe.bitness() == 16 { "cx" } else { "ecx" }
+                        ));
                     }
                     if let Some(a) = cs.edx {
-                        parts.push(format!("edx={a:?}"));
+                        parts.push(format!(
+                            "{}={a:?}",
+                            if pe.bitness() == 16 { "dx" } else { "edx" }
+                        ));
                     }
                     for (i, a) in cs.stack.iter().enumerate() {
                         parts.push(format!("s{i}={a:?}"));
@@ -439,7 +448,21 @@ fn pct(part: u32, whole: u32) -> f64 {
 /// is well-formed JSON suitable for piping into jq.
 fn print_json(pe: &Pe, entries: &[(u64, u64, callgraph_verify::CallGraph)]) {
     println!("{{");
+    println!(
+        "  \"format\": {:?},",
+        if pe.is_mz() {
+            "MZ16"
+        } else if pe.is_le() {
+            "LE32"
+        } else {
+            "PE32"
+        }
+    );
+    println!("  \"bitness\": {},", pe.bitness());
     println!("  \"image_base\": {:#x},", pe.image_base);
+    if let Some(entry) = pe.entry_point() {
+        println!("  \"entry_point\": \"{entry:#x}\",");
+    }
     println!("  \"sections\": [");
     for (i, s) in pe.sections().iter().enumerate() {
         let comma = if i + 1 < pe.sections().len() { "," } else { "" };
@@ -511,7 +534,7 @@ fn print_asm(pe: &Pe, entry: u64) {
         let Some(bytes) = pe.read(start, 32 * 64) else {
             continue;
         };
-        let mut dec = Decoder::with_ip(32, bytes, start, DecoderOptions::NONE);
+        let mut dec = Decoder::with_ip(pe.bitness(), bytes, start, DecoderOptions::NONE);
         let mut instr = iced_x86::Instruction::default();
         while dec.can_decode() {
             let ip = dec.ip();

@@ -36,6 +36,29 @@ pub(crate) const MAX_FN_SPAN: u64 = 0x10000;
 /// displacements are almost certainly absolute addresses or noise.
 const MAX_FIELD_OFFSET: u64 = 0x8000;
 
+fn stack_reg(pe: &Pe) -> Register {
+    if pe.bitness() == 16 {
+        Register::SP
+    } else {
+        Register::ESP
+    }
+}
+fn frame_reg(pe: &Pe) -> Register {
+    if pe.bitness() == 16 {
+        Register::BP
+    } else {
+        Register::EBP
+    }
+}
+fn arg_reg(pe: &Pe, n: u8) -> Register {
+    match (pe.bitness(), n) {
+        (16, 0) => Register::CX,
+        (16, _) => Register::DX,
+        (_, 0) => Register::ECX,
+        (_, _) => Register::EDX,
+    }
+}
+
 /// The recovered "kind" of a single call argument, harvested from the instruction that set it
 /// up (a register load or a `PUSH`). Coarse on purpose — only the distinctions a faithful port
 /// must preserve, and only those a short local scan can recover without false positives.
@@ -184,8 +207,8 @@ fn scan_operands(pe: &Pe, instr: &Instruction, cg: &mut CallGraph) {
                     // result may be dereferenced by a later instruction.
                     cg.globals.insert(disp);
                 } else if base != Register::None
-                    && base != Register::ESP
-                    && base != Register::EBP
+                    && base != if pe.bitness() == 16 { Register::SP } else { Register::ESP }
+                    && base != if pe.bitness() == 16 { Register::BP } else { Register::EBP }
                     && index == Register::None
                     && disp > 0
                     && disp < MAX_FIELD_OFFSET
@@ -232,8 +255,18 @@ fn classify_operand(pe: &Pe, instr: &Instruction, i: u32) -> ArgKind {
                 } else {
                     ArgKind::Other
                 }
-            } else if base != Register::ESP
-                && base != Register::EBP
+            } else if base
+                != if pe.bitness() == 16 {
+                    Register::SP
+                } else {
+                    Register::ESP
+                }
+                && base
+                    != if pe.bitness() == 16 {
+                        Register::BP
+                    } else {
+                        Register::EBP
+                    }
                 && base != Register::None
                 && index == Register::None
                 && disp > 0
@@ -254,7 +287,7 @@ fn classify_reg_src(pe: &Pe, instr: &Instruction) -> ArgKind {
     match instr.mnemonic() {
         Mnemonic::Lea => {
             let base = instr.memory_base();
-            if base == Register::EBP || base == Register::ESP {
+            if base == frame_reg(pe) || base == stack_reg(pe) {
                 ArgKind::LocalAddr
             } else {
                 ArgKind::Other // lea of a field address — not distinguished in v1
@@ -292,14 +325,14 @@ pub(crate) fn recover_call_site(pe: &Pe, buf: &[Instruction], target: u64) -> Ca
         // Stop at a prologue / frame boundary: an explicit ESP adjust (`sub esp,N`) or any
         // FS-relative access (SEH frame set-up). Argument pushes never precede these, so this
         // keeps callee-saved / SEH-cookie pushes out of the recovered argument list.
-        if is_frame_boundary(instr) {
+        if is_frame_boundary(pe, instr) {
             break;
         }
         if instr.mnemonic() == Mnemonic::Push {
             cs.stack.push(classify_operand(pe, instr, 0));
-        } else if cs.ecx.is_none() && writes_reg(instr, Register::ECX) {
+        } else if cs.ecx.is_none() && writes_reg(instr, arg_reg(pe, 0)) {
             cs.ecx = Some(classify_reg_src(pe, instr));
-        } else if cs.edx.is_none() && writes_reg(instr, Register::EDX) {
+        } else if cs.edx.is_none() && writes_reg(instr, arg_reg(pe, 1)) {
             cs.edx = Some(classify_reg_src(pe, instr));
         }
     }
@@ -308,10 +341,10 @@ pub(crate) fn recover_call_site(pe: &Pe, buf: &[Instruction], target: u64) -> Ca
 
 /// A prologue / stack-frame boundary that argument set-up never precedes: an `ADD/SUB ESP,imm`
 /// or any instruction touching FS-relative memory (the SEH frame).
-fn is_frame_boundary(instr: &Instruction) -> bool {
+fn is_frame_boundary(pe: &Pe, instr: &Instruction) -> bool {
     if matches!(instr.mnemonic(), Mnemonic::Add | Mnemonic::Sub)
         && instr.op0_kind() == OpKind::Register
-        && instr.op0_register() == Register::ESP
+        && instr.op0_register() == stack_reg(pe)
     {
         return true;
     }
@@ -325,7 +358,7 @@ fn is_frame_boundary(instr: &Instruction) -> bool {
 /// check see the true target.
 pub fn resolve_thunk(pe: &Pe, addr: u64) -> Option<u64> {
     let bytes = pe.read(addr, 16)?;
-    let mut dec = Decoder::with_ip(32, bytes, addr, DecoderOptions::NONE);
+    let mut dec = Decoder::with_ip(pe.bitness(), bytes, addr, DecoderOptions::NONE);
     if !dec.can_decode() {
         return None;
     }
@@ -368,8 +401,9 @@ pub fn reg_params(pe: &Pe, addr: u64) -> (bool, bool) {
     let Some(bytes) = pe.read(addr, 32 * 32) else {
         return (false, false);
     };
-    let mut dec = Decoder::with_ip(32, bytes, addr, DecoderOptions::NONE);
+    let mut dec = Decoder::with_ip(pe.bitness(), bytes, addr, DecoderOptions::NONE);
     let mut instr = Instruction::default();
+    let (r0, r1) = (arg_reg(pe, 0), arg_reg(pe, 1));
     let (mut ecx_written, mut edx_written) = (false, false);
     let (mut ecx_param, mut edx_param) = (false, false);
     let mut n = 0;
@@ -378,16 +412,16 @@ pub fn reg_params(pe: &Pe, addr: u64) -> (bool, bool) {
         if instr.is_invalid() {
             break;
         }
-        if !ecx_written && reads_reg(&instr, Register::ECX) {
+        if !ecx_written && reads_reg(&instr, r0) {
             ecx_param = true;
         }
-        if !edx_written && reads_reg(&instr, Register::EDX) {
+        if !edx_written && reads_reg(&instr, r1) {
             edx_param = true;
         }
         if instr.op0_kind() == OpKind::Register {
             match instr.op0_register() {
-                Register::ECX => ecx_written = true,
-                Register::EDX => edx_written = true,
+                r if r == r0 => ecx_written = true,
+                r if r == r1 => edx_written = true,
                 _ => {}
             }
         }
@@ -455,14 +489,14 @@ pub fn is_call_pop_return_thunk(pe: &Pe, target: u64) -> bool {
     let Some(bytes) = pe.read(target, 16) else {
         return false;
     };
-    let mut decoder = Decoder::with_ip(32, bytes, target, DecoderOptions::NONE);
+    let mut decoder = Decoder::with_ip(pe.bitness(), bytes, target, DecoderOptions::NONE);
     let mut pop = Instruction::default();
     decoder.decode_out(&mut pop);
     if pop.is_invalid()
         || pop.mnemonic() != Mnemonic::Pop
         || pop.op_count() != 1
         || pop.op0_kind() != OpKind::Register
-        || pop.op0_register() == Register::ESP
+        || pop.op0_register() == stack_reg(pe)
     {
         return false;
     }
@@ -511,7 +545,7 @@ pub fn analyze_opt(pe: &Pe, entry: u64, translate_le: bool) -> Result<CallGraph,
 fn analyze_uncached(pe: &Pe, entry: u64, translate_le: bool) -> Result<CallGraph, String> {
     if !pe.is_executable_va(entry) {
         return Err(format!(
-            "{entry:#010x} is not inside any PE section of this image\n{}",
+            "{entry:#010x} is not inside any mapped image section\n{}",
             pe.describe_sections(entry)
         ));
     }
@@ -546,7 +580,7 @@ fn analyze_uncached(pe: &Pe, entry: u64, translate_le: bool) -> Result<CallGraph
         let Some(bytes) = pe.read(start, 32 * 64) else {
             continue;
         };
-        let mut dec = Decoder::with_ip(32, bytes, start, DecoderOptions::NONE);
+        let mut dec = Decoder::with_ip(pe.bitness(), bytes, start, DecoderOptions::NONE);
         let mut instr = Instruction::default();
         // Straight-line instruction buffer for the current block, used to recover the argument
         // set-up preceding each CALL. Reset at block boundaries (branches) and after each call.
@@ -818,7 +852,7 @@ fn analyze_uncached(pe: &Pe, entry: u64, translate_le: bool) -> Result<CallGraph
 /// shared epilogues placed before an entry point, not tail callees.
 fn internal_jump_trampoline(pe: &Pe, target: u64, lo: u64, hi: u64) -> Option<u64> {
     let bytes = pe.read(target, 15)?;
-    let mut decoder = Decoder::with_ip(32, bytes, target, DecoderOptions::NONE);
+    let mut decoder = Decoder::with_ip(pe.bitness(), bytes, target, DecoderOptions::NONE);
     let instr = decoder.decode();
     if instr.is_invalid() || instr.flow_control() != FlowControl::UnconditionalBranch {
         return None;
@@ -834,7 +868,7 @@ pub(crate) fn is_epilogue_block(pe: &Pe, target: u64) -> bool {
     let Some(bytes) = pe.read(target, 64) else {
         return false;
     };
-    let mut decoder = Decoder::with_ip(32, bytes, target, DecoderOptions::NONE);
+    let mut decoder = Decoder::with_ip(pe.bitness(), bytes, target, DecoderOptions::NONE);
     let mut instr = Instruction::default();
     let mut saw_stack_restore = false;
     let mut popped = 0u8;
@@ -849,18 +883,18 @@ pub(crate) fn is_epilogue_block(pe: &Pe, target: u64) -> bool {
         match instr.mnemonic() {
             Mnemonic::Lea
                 if instr.op0_kind() == OpKind::Register
-                    && instr.op0_register() == Register::ESP
+                    && instr.op0_register() == stack_reg(pe)
                     && instr.op1_kind() == OpKind::Memory
-                    && instr.memory_base() == Register::EBP
+                    && instr.memory_base() == frame_reg(pe)
                     && instr.memory_index() == Register::None =>
             {
                 saw_stack_restore = true;
             }
             Mnemonic::Mov
                 if instr.op0_kind() == OpKind::Register
-                    && instr.op0_register() == Register::ESP
+                    && instr.op0_register() == stack_reg(pe)
                     && instr.op1_kind() == OpKind::Register
-                    && instr.op1_register() == Register::EBP =>
+                    && instr.op1_register() == frame_reg(pe) =>
             {
                 saw_stack_restore = true;
             }

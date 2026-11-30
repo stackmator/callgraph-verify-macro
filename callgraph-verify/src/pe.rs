@@ -1,5 +1,5 @@
-//! Minimal, dependency-free PE32 reader — just enough to map a virtual address
-//! (VA) to file bytes. We deliberately hand-parse the headers instead of pulling
+//! Minimal, dependency-free PE32/LE/MZ reader — just enough to map an image
+//! address to file bytes. We deliberately hand-parse the headers instead of pulling
 //! in `goblin`/`object`: the contract is "pure byte", and the only thing the
 //! disassembler needs is `va -> &[machine code bytes]`.
 
@@ -28,6 +28,9 @@ pub enum FixupStatus {
 pub struct Pe {
     data: Vec<u8>,
     pub image_base: u64,
+    bitness: u32,
+    is_mz: bool,
+    mz_header_size: usize,
     is_le: bool,
     sections: Vec<Section>,
     /// LE fixup absorption (07 absolute records only): `(pre, post)` content
@@ -135,6 +138,9 @@ impl Pe {
             return parse_le(data, e_lfanew);
         }
         if data.len() < e_lfanew + 24 || &data[e_lfanew..e_lfanew + 4] != b"PE\0\0" {
+            if data.len() >= 0x1c {
+                return parse_mz(data);
+            }
             // Show the e_lfanew value, the bytes at that offset, and what's there.
             // That single line is enough to tell whether the user gave us an MZ
             // wrapped around something exotic (a DOS driver, a NE/LE binary)
@@ -190,6 +196,9 @@ impl Pe {
         Ok(Pe {
             data,
             image_base,
+            bitness: 32,
+            is_mz: false,
+            mz_header_size: 0,
             is_le: false,
             sections,
             fixup_posts: Vec::new(),
@@ -208,6 +217,23 @@ impl Pe {
     /// Whether the loaded executable uses the DOS4GW LE container format.
     pub fn is_le(&self) -> bool {
         self.is_le
+    }
+
+    /// Instruction-set mode used to decode this image.
+    pub fn bitness(&self) -> u32 {
+        self.bitness
+    }
+    /// Whether this is a plain 16-bit DOS MZ executable.
+    pub fn is_mz(&self) -> bool {
+        self.is_mz
+    }
+    /// MZ header size in bytes, when applicable.
+    pub fn mz_header_size(&self) -> Option<usize> {
+        self.is_mz.then_some(self.mz_header_size)
+    }
+    /// Entry IP for a supported flat MZ image, expressed as a module offset.
+    pub fn entry_point(&self) -> Option<u64> {
+        self.is_mz.then(|| u16(&self.data, 0x14) as u64)
     }
 
     /// Runtime (post-fixup) images of link-time (pre-fixup) addresses: for
@@ -406,6 +432,39 @@ impl Pe {
     pub fn referenced_addrs(&self) -> std::collections::HashSet<u32> {
         let (lo, hi) = self.image_range();
         let mut out: std::collections::HashSet<u32> = std::collections::HashSet::new();
+        if self.is_mz {
+            for sec in &self.sections {
+                let base = self.image_base + sec.virtual_address as u64;
+                let Some(blob) = self.read(base, sec.raw_size as usize) else {
+                    continue;
+                };
+                let mut dec =
+                    iced_x86::Decoder::with_ip(16, blob, base, iced_x86::DecoderOptions::NONE);
+                while dec.can_decode() {
+                    let ins = dec.decode();
+                    if matches!(
+                        ins.flow_control(),
+                        iced_x86::FlowControl::Call
+                            | iced_x86::FlowControl::UnconditionalBranch
+                            | iced_x86::FlowControl::ConditionalBranch
+                    ) {
+                        let t = ins.near_branch_target();
+                        if (lo..hi).contains(&t) {
+                            out.insert(t as u32);
+                        }
+                    }
+                }
+                // 16-bit address tables and function pointers use offsets,
+                // not the 32-bit absolute words used by PE/LE images.
+                for w in blob.windows(2) {
+                    let v = u16::from_le_bytes([w[0], w[1]]) as u64;
+                    if (lo..hi).contains(&v) {
+                        out.insert(v as u32);
+                    }
+                }
+            }
+            return out;
+        }
         for sec in &self.sections {
             let start = sec.raw_offset as usize;
             let end = (start + sec.raw_size as usize).min(self.data.len());
@@ -516,6 +575,77 @@ impl Pe {
 ///   (`Pe::fixup_post_images`). Call-graph + CFG gates are sound; 08 records
 ///   are validated, 02 selectors skipped, and novel record kinds skip the
 ///   tables loudly (`FixupStatus::Skipped`) instead of failing the parse.
+fn parse_mz(data: Vec<u8>) -> Result<Pe, String> {
+    let size = data.len();
+    if size < 0x1c || &data[..2] != b"MZ" {
+        return Err("truncated DOS MZ header".into());
+    }
+    let last = u16(&data, 2) as usize;
+    let pages = u16(&data, 4) as usize;
+    let reloc_count = u16(&data, 6) as usize;
+    let header_paras = u16(&data, 8) as usize;
+    let reloc_off = u16(&data, 0x18) as usize;
+    let ip = u16(&data, 0x14) as u64;
+    let cs = u16(&data, 0x16);
+    if pages == 0 || last >= 512 {
+        return Err(format!(
+            "invalid MZ page counts: e_cp={pages}, e_cblp={last}"
+        ));
+    }
+    let declared = (pages - 1) * 512 + if last == 0 { 512 } else { last };
+    if declared > size {
+        return Err(format!(
+            "MZ declared file size {declared:#x} exceeds actual size {size:#x}"
+        ));
+    }
+    let header_size = header_paras
+        .checked_mul(16)
+        .ok_or("MZ header size overflow")?;
+    if header_size < 0x1c || header_size > declared {
+        return Err(format!(
+            "invalid MZ header size {header_size:#x} for declared file size {declared:#x}"
+        ));
+    }
+    let reloc_end = reloc_off
+        .checked_add(
+            reloc_count
+                .checked_mul(4)
+                .ok_or("MZ relocation table overflow")?,
+        )
+        .ok_or("MZ relocation table overflow")?;
+    if (reloc_count != 0 && reloc_off < 0x1c) || reloc_end > header_size {
+        return Err(format!("MZ relocation table [{reloc_off:#x}..{reloc_end:#x}) is outside header [0..{header_size:#x})"));
+    }
+    if cs != 0 {
+        return Err(format!("unsupported segmented MZ entry CS:IP {cs:04x}:{ip:04x}; only a flat single-CS module is supported"));
+    }
+    let module_size = declared - header_size;
+    if module_size == 0 || module_size > 0x10000 || ip >= module_size as u64 {
+        return Err(format!("unsupported MZ module size/entry: module={module_size:#x}, entry IP={ip:#x}; flat MZ modules must be 1..65536 bytes and contain the entry"));
+    }
+    Ok(Pe {
+        data: data[..declared].to_vec(),
+        image_base: 0,
+        bitness: 16,
+        is_mz: true,
+        mz_header_size: header_size,
+        is_le: false,
+        sections: vec![Section {
+            name: ".text".into(),
+            virtual_address: 0,
+            virtual_size: module_size as u32,
+            raw_offset: header_size as u32,
+            raw_size: module_size as u32,
+            characteristics: section_flags::CODE | section_flags::EXECUTE | section_flags::READ,
+        }],
+        fixup_posts: Vec::new(),
+        fixup_rel32: Vec::new(),
+        fixup_sites: Vec::new(),
+        fixup_status: FixupStatus::Absent,
+        id: next_pe_id(),
+    })
+}
+
 fn parse_le(data: Vec<u8>, le_off: usize) -> Result<Pe, String> {
     let sz = data.len();
     let need = le_off + 0xAC;
@@ -690,19 +820,20 @@ fn parse_le(data: Vec<u8>, le_off: usize) -> Result<Pe, String> {
             let n = pairs.len();
             (pairs, rel32, sites, FixupStatus::Applied { pairs: n })
         }
-        Err(e) if e.starts_with(NOVEL_FIXUP_PREFIX) => {
-            (
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                FixupStatus::Skipped { reason: e },
-            )
-        }
+        Err(e) if e.starts_with(NOVEL_FIXUP_PREFIX) => (
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            FixupStatus::Skipped { reason: e },
+        ),
         Err(e) => return Err(e),
     };
     Ok(Pe {
         data: new_data,
         image_base: 0,
+        bitness: 32,
+        is_mz: false,
+        mz_header_size: 0,
         is_le: true,
         sections,
         fixup_posts,
