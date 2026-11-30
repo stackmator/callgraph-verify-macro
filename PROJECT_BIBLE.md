@@ -151,12 +151,12 @@ For each `#[origin(addr, ...)]` function, on every `cargo check`/`build`:
 8. **`diff_body_calls_ext`**: `E012 HALLUCINATED`, `E013 MISSING`,
    `E011 VTABLE-DISPATCH`, `UNPORTED-CALLS` note.
 9. **`arg_shape_check`**: `E014 ARG-SHAPE` at unambiguous call sites.
-10. **Operand check**: every in-image hex literal in the body must be
-    referenced by the binary at this origin → `E015 HALLUCINATED-ADDR`.
-    Direct branch destinations and fall-through addresses of decoded direct
-    and indirect CALLs count as architectural control-flow references;
-    globals, immediates, IAT slots, and fixup images count as data references.
-    Arbitrary in-image literals do not.
+10. **Operand/address check**: every in-image hex literal in the body must
+    have a grounded code or data role at this origin → `E015
+    HALLUCINATED-ADDR`. Reachable instruction addresses (including direct
+    branch destinations) and fall-through addresses of decoded CALLs count as
+    code references for guest PC state; globals, immediates, IAT slots, and
+    fixup images count as data references. Arbitrary in-image literals do not.
 11. **CFG check**: `E016 CFG` for missing loops/switches or gross
     under-branching; `E021 POLARITY-NOTE` advisory; fake-loop note.
 12. **Emit diagnostics**: one `compile_error!` per finding, each with its own
@@ -344,7 +344,7 @@ Codes are stable and append-only. `E010` is intentionally unused.
 | `E012` | HALLUCINATED | fatal | Body calls something the binary never reaches (and did not inline) |
 | `E013` | MISSING | fatal | Binary calls a ported fn the body does not spell (incl. direct self-call) |
 | `E014` | ARG-SHAPE | fatal | Concrete argument kind/position mismatch at an unambiguous call site |
-| `E015` | HALLUCINATED-ADDR | fatal | Body bakes an in-image address absent from direct control-flow destinations and operand references here |
+| `E015` | HALLUCINATED-ADDR | fatal | Body bakes an in-image address with no decoded code-boundary or operand reference here |
 | `E016` | CFG | fatal | Gross CFG divergence: missing loops, switch, or branchiness |
 | `E017` | ANALYZE | fatal | `analyze` failed for the origin |
 | `E018` | CFG-FINGERPRINT | fatal | `cfg_fingerprint` failed for the origin |
@@ -650,7 +650,7 @@ These are deliberate, documented limits, not hidden bugs.
 | `E008 CORPUS-GAP` | `REBUILD_ROOT` wrong/empty, or a file failed to parse (the message names the skipped files). |
 | `E006 ORIGIN-UNREFERENCED` | Verify the VA; if real but externally reached, use `unreferenced`. |
 | `E005 ORIGIN-OUTSIDE-SECTION` | Wrong image base or transposed address; `--summary`/`--list` shows the real layout. |
-| `E015 HALLUCINATED-ADDR` | Use the address the binary references; check LE pre/post fixup images; check tail-target globals are folded. |
+| `E015 HALLUCINATED-ADDR` | Confirm the literal is a reachable instruction boundary, branch/call address, or grounded data reference; check LE pre/post fixup images and tail-target globals. |
 | `E014 ARG-SHAPE` | Compare the call site in `--asm`; check register alignment (`reg_params`); ICF-folded stubs can produce noise. |
 | `E016 CFG` | Port loops/switch inline at the attributed function. Extracted helpers need their own `#[origin]` and matching structure. |
 | `E021 POLARITY-NOTE` | Advisory. Compare `je/jne` vs `jl/jg` in `--asm`; port the predicate class. |

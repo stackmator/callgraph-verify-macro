@@ -165,11 +165,16 @@ impl CallGraph {
         s
     }
 
-    /// Addresses the operand gate may accept when a port spells binary facts
-    /// directly, including architectural return PCs and branch destinations.
+    /// Addresses the operand gate may accept when a port spells grounded code
+    /// or data facts, including reachable instruction PCs and call return PCs.
     pub fn operand_references(&self) -> BTreeSet<u64> {
         let mut s: BTreeSet<u64> = self.direct_calls.keys().copied().collect();
         s.extend(&self.direct_branch_targets);
+        // A port may expose a current guest IP at an instruction boundary
+        // reached by straight-line fallthrough (not only a branch or CALL
+        // continuation). These are decoded code addresses in this function,
+        // so accepting them is still grounded in the image.
+        s.extend(&self.instruction_ips);
         s.extend(&self.call_continuations);
         s.extend(&self.indirect_call_continuations);
         s.extend(&self.tail_calls);

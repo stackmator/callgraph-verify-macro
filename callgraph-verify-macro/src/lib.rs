@@ -1120,15 +1120,15 @@ fn verify_impl(attr: TokenStream, item: TokenStream) -> TokenStream {
                             error::Code::HallucinatedAddr,
                             format!(
                                 "body bakes in {v:#010x} (inside the image), but binary \
-                                 at {:#010x} never references it (not a CALL target or \
-                                 return address, global, baked immediate, or IAT slot)",
+                                 at {:#010x} has no matching instruction/branch address, \
+                                 return address, global, baked immediate, or IAT slot",
                                 args.addr
                             ),
                         )
                         .with_span(span)
                         .with_fix(
-                            "use the address the binary actually references at this \
-                             origin, or remove the literal if it's a stray"
+                            "use a code/data address grounded at this origin, or remove \
+                             the literal if it's a stray"
                                 .to_string(),
                         ),
                     );

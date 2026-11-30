@@ -27,6 +27,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Accept direct conditional and unconditional branch destinations in E015
   address validation; a grounded in-function label such as a `LOOPNE` target
   is a binary reference even when it is not a call target or data operand.
+- Accept reachable decoded instruction addresses in E015 for explicit guest
+  PC boundaries reached by straight-line fallthrough, and describe the
+  instruction/branch address set in the diagnostic.
 
 ## [0.1.14] - 2026-11-11
 
