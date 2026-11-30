@@ -207,8 +207,8 @@ fn scan_trait_fn(m: &TraitItemFn, disp_path: &str, c: &mut Corpus) {
     scan_attrs_and_record(&m.attrs, &name, is_method, disp_path, None, c);
 }
 
-/// Walk an attribute list looking for `#[origin(0xA)]`
-/// and the `unreferenced` flag. Record every origin address into `c`.
+/// Walk an attribute list looking for `#[origin(0xA)]` directly or nested in
+/// `cfg_attr`, and the `unreferenced` flag. Record each declared address into `c`.
 fn scan_attrs_and_record(
     attrs: &[Attribute],
     name: &str,
@@ -233,19 +233,30 @@ fn scan_attrs_and_record(
                 // qualified `#[origin]` tag in the workspace, then the
                 // CORPUS-GAP self-check fired for every fn (it looked like the
                 // scanner saw zero origins). Same helper as vtable_table below.
-                if !path_is(attr.path(), "origin") {
-                    continue;
-                }
-                // The token stream between the parens — `parse_origin_attr`
-                // uses the existing `Args` parser.
-                if let Ok(o) = parse_origin_attr(m.tokens.clone()) {
-                    addrs.push(o.addr);
-                    if o.body_from.is_some() {
-                        continue;
-                    }
-                    if !is_method {
-                        if let Some(body) = &body {
-                            c.bodies_by_addr.insert(o.addr, body.clone());
+                if path_is(attr.path(), "origin") {
+                    record_origin_tokens(m.tokens.clone(), is_method, &body, c, &mut addrs);
+                } else if path_is(attr.path(), "cfg_attr") {
+                    // `#[cfg_attr(feature = "verify-mz", origin(VA))]`
+                    // keeps a launcher-specific gate opt-in while the source
+                    // corpus still needs the origin name/address mapping.
+                    // The cfg predicate controls Rust expansion; corpus
+                    // collection records the declared origin either way.
+                    use syn::parse::Parser;
+                    let parser =
+                        syn::punctuated::Punctuated::<Meta, syn::Token![,]>::parse_terminated;
+                    if let Ok(nested) = parser.parse2(m.tokens.clone()) {
+                        for meta in nested.iter().skip(1) {
+                            if let Meta::List(origin) = meta {
+                                if path_is(&origin.path, "origin") {
+                                    record_origin_tokens(
+                                        origin.tokens.clone(),
+                                        is_method,
+                                        &body,
+                                        c,
+                                        &mut addrs,
+                                    );
+                                }
+                            }
                         }
                     }
                 }
@@ -255,6 +266,26 @@ fn scan_attrs_and_record(
 
     if !addrs.is_empty() {
         record_fn_addresses(&addrs, name, is_method, disp_path, c);
+    }
+}
+
+fn record_origin_tokens(
+    tokens: proc_macro2::TokenStream,
+    is_method: bool,
+    body: &Option<String>,
+    c: &mut Corpus,
+    addrs: &mut Vec<u64>,
+) {
+    if let Ok(o) = parse_origin_attr(tokens) {
+        addrs.push(o.addr);
+        if o.body_from.is_some() {
+            return;
+        }
+        if !is_method {
+            if let Some(body) = body {
+                c.bodies_by_addr.insert(o.addr, body.clone());
+            }
+        }
     }
 }
 

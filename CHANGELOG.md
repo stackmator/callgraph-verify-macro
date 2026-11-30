@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Use 16-bit instruction decoding, near-branch targets, stack/frame registers,
   and 16-bit in-image address-table scans for MZ files. PE32 and LE behavior
   remains 32-bit.
+- Recognize `#[origin]` nested in `cfg_attr`, so an opt-in image-specific
+  gate still contributes its name/address to the scanned source corpus.
 
 ### Fixed
 
@@ -22,6 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   thunk. The thunk consumes the call continuation as data, so bytes there are
   inline payload rather than fall-through instructions. Apply the same boundary
   in `--asm`, `--skeleton`, and CFG fingerprints.
+- Accept direct conditional and unconditional branch destinations in E015
+  address validation; a grounded in-function label such as a `LOOPNE` target
+  is a binary reference even when it is not a call target or data operand.
 
 ## [0.1.14] - 2026-11-11
 

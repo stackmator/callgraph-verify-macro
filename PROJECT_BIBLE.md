@@ -42,11 +42,11 @@ Everything is derived from disassembly. No Ghidra export, no decompiler, no
 
 | Aspect | Value |
 |---|---|
-| Target binaries | 32-bit x86 PE (`PE32`, machine `0x14c`) and DOS4GW linear executables (`LE`) |
+| Target binaries | 32-bit x86 PE (`PE32`), DOS4GW linear executables (`LE`), and flat 16-bit DOS MZ modules |
 | Host | `x86_64` (proc-macros always build for the host) |
 | Rust | edition 2021, MSRV 1.70 |
 | License | MIT |
-| Current version | 0.1.12 (release candidate; both CI jobs green) |
+| Current crate versions | `callgraph-verify` 0.1.13; `callgraph-verify-macro` 0.1.14 (MZ and gate updates are unreleased) |
 | Crate 1 | `callgraph-verify` — parser, disassembler, analysis, CLI |
 | Crate 2 | `callgraph-verify-macro` — `#[origin]` and `vtable_table!` proc-macros |
 
@@ -71,7 +71,7 @@ those differences need human review or tests.
 | `callgraph-verify/src/main.rs` | CLI: `--asm`, `--skeleton`, `--list`, `--count`, `--summary`, `--json`, `--declared`, `--exact` |
 | `callgraph-verify-macro/src/lib.rs` | Attribute parser, verification pipeline, `vtable_table!`, caches |
 | `callgraph-verify-macro/src/body.rs` | Syn body visitor: call names, call args, condition counts, hex literals, fake-loop detection |
-| `callgraph-verify-macro/src/corpus.rs` | Source-tree scan: `#[origin]` owners, name tables, declared vtables, `macro_rules!` defs |
+| `callgraph-verify-macro/src/corpus.rs` | Source-tree scan: direct and `cfg_attr`-nested `#[origin]` owners, name tables, declared vtables, `macro_rules!` defs |
 | `callgraph-verify-macro/src/expand.rs` | Best-effort expansion of unambiguous local `macro_rules!` |
 | `callgraph-verify-macro/src/error.rs` | Stable `Code` enum + `RichError` rendering |
 
@@ -153,8 +153,10 @@ For each `#[origin(addr, ...)]` function, on every `cargo check`/`build`:
 9. **`arg_shape_check`**: `E014 ARG-SHAPE` at unambiguous call sites.
 10. **Operand check**: every in-image hex literal in the body must be
     referenced by the binary at this origin → `E015 HALLUCINATED-ADDR`.
-    Fall-through addresses of decoded direct and indirect CALLs count as
-    architectural guest return addresses; arbitrary in-image literals do not.
+    Direct branch destinations and fall-through addresses of decoded direct
+    and indirect CALLs count as architectural control-flow references;
+    globals, immediates, IAT slots, and fixup images count as data references.
+    Arbitrary in-image literals do not.
 11. **CFG check**: `E016 CFG` for missing loops/switches or gross
     under-branching; `E021 POLARITY-NOTE` advisory; fake-loop note.
 12. **Emit diagnostics**: one `compile_error!` per finding, each with its own
@@ -174,6 +176,10 @@ binaries never share results.
   magic `0x10b`. Rejects PE32+ and non-i386 with an explanatory message.
 - **LE**: recognizes `LE` at `e_lfanew`, walks the object/page maps, synthesizes
   a PE-like section table (image base 0), and reads fixup tables.
+- **MZ16**: decodes flat, single-CS DOS modules up to 64 KiB. CLI and
+  `#[origin]` addresses are module offsets; file reads add the MZ header size.
+  The current model does not apply MZ relocations or represent multiple
+  segments/far control transfers.
 - **Sections**: executable means `CNT_CODE` or `MEM_EXECUTE`. `analyze` itself
   is permissive (`section_of`), so oddball images without flags still decode.
   Strict `is_executable_section_va` is used where an address must plausibly be
@@ -338,7 +344,7 @@ Codes are stable and append-only. `E010` is intentionally unused.
 | `E012` | HALLUCINATED | fatal | Body calls something the binary never reaches (and did not inline) |
 | `E013` | MISSING | fatal | Binary calls a ported fn the body does not spell (incl. direct self-call) |
 | `E014` | ARG-SHAPE | fatal | Concrete argument kind/position mismatch at an unambiguous call site |
-| `E015` | HALLUCINATED-ADDR | fatal | Body bakes an in-image address the binary never references here |
+| `E015` | HALLUCINATED-ADDR | fatal | Body bakes an in-image address absent from direct control-flow destinations and operand references here |
 | `E016` | CFG | fatal | Gross CFG divergence: missing loops, switch, or branchiness |
 | `E017` | ANALYZE | fatal | `analyze` failed for the origin |
 | `E018` | CFG-FINGERPRINT | fatal | `cfg_fingerprint` failed for the origin |

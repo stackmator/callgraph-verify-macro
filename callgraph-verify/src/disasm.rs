@@ -110,6 +110,10 @@ pub struct CallGraph {
     /// Direct `JMP`/`Jcc` targets that leave the walked body. Unconditional
     /// `JMP`s are tail calls; out-of-span conditional targets are external edges.
     pub tail_calls: BTreeSet<u64>,
+    /// Destinations of decoded direct conditional/unconditional branches,
+    /// including intra-function labels. Operand validation can accept these
+    /// addresses when a port explicitly represents a guest control-flow PC.
+    pub direct_branch_targets: BTreeSet<u64>,
     pub indirect_calls: u32,
     pub indirect_jumps: u32,
     /// vtable slot displacements seen in `CALL/JMP [reg+0xNN]`.
@@ -162,9 +166,10 @@ impl CallGraph {
     }
 
     /// Addresses the operand gate may accept when a port spells binary facts
-    /// directly, including architectural return PCs pushed by direct CALLs.
+    /// directly, including architectural return PCs and branch destinations.
     pub fn operand_references(&self) -> BTreeSet<u64> {
         let mut s: BTreeSet<u64> = self.direct_calls.keys().copied().collect();
+        s.extend(&self.direct_branch_targets);
         s.extend(&self.call_continuations);
         s.extend(&self.indirect_call_continuations);
         s.extend(&self.tail_calls);
@@ -666,6 +671,7 @@ fn analyze_uncached(pe: &Pe, entry: u64, translate_le: bool) -> Result<CallGraph
                         _ => {}
                     }
                     let t = instr.near_branch_target();
+                    cg.direct_branch_targets.insert(t);
                     if (lo..hi).contains(&t) {
                         branch_seed.entry(t).or_insert_with(|| block_buf.clone());
                         work.push(t);
@@ -693,6 +699,7 @@ fn analyze_uncached(pe: &Pe, entry: u64, translate_le: bool) -> Result<CallGraph
                 }
                 FlowControl::UnconditionalBranch => {
                     let t = instr.near_branch_target();
+                    cg.direct_branch_targets.insert(t);
                     if (lo..hi).contains(&t) {
                         // Single-JMP entry stub: a function whose entire
                         // entry block is one unconditional JMP (sibling-call
