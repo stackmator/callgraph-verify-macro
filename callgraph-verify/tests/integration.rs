@@ -1151,6 +1151,37 @@ mod tests {
         );
     }
 
+    /// MZ reference accounting must start from reachable instruction
+    /// boundaries. Linear decoding from module offset zero can consume a real
+    /// branch opcode as another path's immediate and miss its destination.
+    #[test]
+    fn test_mz_referenced_addrs_follows_entry_cfg() {
+        let header_size = 0x40usize;
+        let module_size = 0x100usize;
+        let mut data = vec![0u8; header_size + module_size];
+        data[0..2].copy_from_slice(b"MZ");
+        data[2..4].copy_from_slice(&((header_size + module_size) as u16).to_le_bytes());
+        data[4..6].copy_from_slice(&1u16.to_le_bytes());
+        data[8..10].copy_from_slice(&4u16.to_le_bytes());
+        data[0x14..0x16].copy_from_slice(&0u16.to_le_bytes());
+
+        // Entry 0 jumps to 3. A linear walk instead decodes offset 2 as
+        // `MOV AL,0xE9`, consuming the JMP opcode at 3 as immediate data.
+        // The reachable path sees `JMP 0x20` at 3 and must index 0x20.
+        let module = &mut data[header_size..];
+        module[0..2].copy_from_slice(&[0xeb, 0x01]);
+        module[2..4].copy_from_slice(&[0xb0, 0xe9]);
+        module[3..6].copy_from_slice(&[0xe9, 0x1a, 0x00]);
+        module[0x20] = 0xc3;
+
+        let pe = Pe::parse(data).expect("synthetic flat MZ image");
+        let refs = pe.referenced_addrs();
+        assert!(
+            refs.contains(&0x20),
+            "reachable MZ branch target 0x20 must be indexed; refs={refs:?}"
+        );
+    }
+
     /// Sanity: a real `CALL rel32` at an instruction start IS still indexed
     /// by `referenced_addrs`. Guards against an over-eager fix that drops
     /// rel32 recognition.

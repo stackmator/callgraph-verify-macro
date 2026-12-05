@@ -433,6 +433,9 @@ impl Pe {
         let (lo, hi) = self.image_range();
         let mut out: std::collections::HashSet<u32> = std::collections::HashSet::new();
         if self.is_mz {
+            // Keep the conservative module scan so existing reachable and
+            // table-like references remain accepted even when they are not
+            // reachable from the DOS header entry.
             for sec in &self.sections {
                 let base = self.image_base + sec.virtual_address as u64;
                 let Some(blob) = self.read(base, sec.raw_size as usize) else {
@@ -448,12 +451,51 @@ impl Pe {
                             | iced_x86::FlowControl::UnconditionalBranch
                             | iced_x86::FlowControl::ConditionalBranch
                     ) {
-                        let t = ins.near_branch_target();
-                        if (lo..hi).contains(&t) {
-                            out.insert(t as u32);
+                        let target = ins.near_branch_target();
+                        if (lo..hi).contains(&target) {
+                            out.insert(target as u32);
                         }
                     }
                 }
+            }
+            // MZ modules can contain tables and strings interleaved with code,
+            // so decoding the entire module linearly loses instruction
+            // alignment as soon as a real branch enters an overlapping code
+            // path. Walk from the header entry and recursively visit direct
+            // callees and tail targets instead; the function analyzer follows
+            // each function's conditional-branch CFG from its true entry.
+            let mut pending = vec![self.entry_point().unwrap_or(0)];
+            let mut visited = std::collections::HashSet::new();
+            while let Some(entry) = pending.pop() {
+                if !visited.insert(entry) || self.section_of(entry).is_none() {
+                    continue;
+                }
+                let Ok(graph) = crate::disasm::analyze(self, entry) else {
+                    continue;
+                };
+                out.extend(
+                    graph
+                        .direct_branch_targets
+                        .iter()
+                        .filter(|target| (lo..hi).contains(*target))
+                        .map(|target| *target as u32),
+                );
+                for target in graph
+                    .call_targets()
+                    .into_iter()
+                    .chain(graph.tail_calls.iter().copied())
+                {
+                    if (lo..hi).contains(&target) {
+                        out.insert(target as u32);
+                        pending.push(target);
+                    }
+                }
+            }
+            for sec in &self.sections {
+                let base = self.image_base + sec.virtual_address as u64;
+                let Some(blob) = self.read(base, sec.raw_size as usize) else {
+                    continue;
+                };
                 // 16-bit address tables and function pointers use offsets,
                 // not the 32-bit absolute words used by PE/LE images.
                 for w in blob.windows(2) {
