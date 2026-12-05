@@ -105,10 +105,17 @@ Pin field offsets, globals, vtables, vcall slots, IAT slots:
     vtables = [0x00a7e38c],                  // vtable VAs
     vcall_slots = [0x14],                    // virtual call slot indices (byte offset = slot*4)
     iat = [0x00c00000],                      // IAT slot addresses
+    span = [0x22],                           // explicit code byte span from this VA
     unreferenced                            // waive ORIGIN-UNREFERENCED for boot anchors / gaps
 )]
 pub unsafe fn SomeFn(...) { ... }
 ```
+
+Use `span = [N]` only when disassembly establishes that a function ends before
+adjacent data or another routine. It bounds call, operand, argument-shape, CFG,
+and polarity analysis to `[origin, origin + N)`; an instruction crossing the
+declared end is rejected. The span is part of the origin evidence, not a way to
+hide diagnostics.
 
 Two real entry addresses that begin the same instruction body can share one
 authored Rust implementation. Put `body_from = [0xFIRST]` on the second free
@@ -229,6 +236,8 @@ On every `cargo check`/`cargo build`:
     - `DUP-ADDR` — multiple Rust fns claim same binary address → **fatal**
     - `ORIGIN-UNREFERENCED` — attributed address never called/jumped/stored
       in the binary → waive with `#[origin(VA, unreferenced)]` (boot anchors only)
+    - `span = [N]` — bound the analyzed code to an evidence-backed exclusive
+      byte end when data or a separate routine follows immediately
 
 For real entry addresses that begin the same instruction body, the second
 free-function origin may use `body_from = [0xSOURCE]`. The macro copies the

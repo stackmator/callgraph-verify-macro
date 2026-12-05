@@ -1,9 +1,12 @@
 #[cfg(test)]
 mod tests {
     use callgraph_verify::{
-        analyze, analyze_with_origins, cfg_fingerprint, diff_body_calls, diff_body_calls_ext,
-        has_direct_branch_target, reg_params, tail_referenced, ArgKind, Pe, Spec,
+        analyze, analyze_with_origins, analyze_with_origins_and_span, cfg_fingerprint,
+        cfg_fingerprint_with_span, diff_body_calls, diff_body_calls_ext,
+        diff_body_calls_ext_with_span, has_direct_branch_target, reg_params, tail_referenced,
+        ArgKind, Pe, Spec,
     };
+    use std::collections::BTreeSet;
     use std::process::Command;
 
     /// Local-only real-PE pins: `CALLGRAPH_REAL_PE`, else `real.exe` at the
@@ -2497,6 +2500,68 @@ mod tests {
             &std::collections::BTreeSet::new(),
         )
         .expect("diff bounded tail call");
+        assert!(diff.missing.is_empty(), "missing: {:?}", diff.missing);
+        assert!(
+            diff.hallucinated.is_empty(),
+            "hallucinated: {:?}",
+            diff.hallucinated
+        );
+    }
+
+    /// An explicit origin span stops call/CFG analysis before adjacent data
+    /// that decodes as a conditional branch and another CALL.
+    #[test]
+    fn test_explicit_span_stops_at_the_attested_code_boundary() {
+        let base = 0x0040_1000u64;
+        let first = base + 0x40;
+        let adjacent = base + 0x50;
+        let mut code = vec![0x90; 0x80];
+
+        // The attested five-byte code range contains only CALL first.
+        code[0] = 0xe8;
+        let rel = (first as i64 - (base as i64 + 5)) as i32;
+        code[1..5].copy_from_slice(&rel.to_le_bytes());
+
+        // Adjacent bytes are known data at the origin boundary; decoding them
+        // as code would discover another branch and CALL.
+        code[5..7].copy_from_slice(&[0x75, 0x03]); // JNE base + 10
+        code[7..10].copy_from_slice(&[0x90, 0x90, 0x90]);
+        code[10] = 0xe8;
+        let rel = (adjacent as i64 - (base as i64 + 15)) as i32;
+        code[11..15].copy_from_slice(&rel.to_le_bytes());
+        code[15] = 0xc3;
+        code[0x40] = 0xc3;
+        code[0x50] = 0xc3;
+        let pe = pe_with_code(&code);
+
+        let unbounded = analyze(&pe, base).expect("analyze including adjacent bytes");
+        assert_eq!(unbounded.direct_calls.get(&first), Some(&1));
+        assert_eq!(unbounded.direct_calls.get(&adjacent), Some(&1));
+        assert_eq!(cfg_fingerprint(&pe, base).unwrap().conditionals, 1);
+
+        let bounded = analyze_with_origins_and_span(&pe, base, &BTreeSet::new(), 5)
+            .expect("analyze the five attested code bytes");
+        assert_eq!(bounded.direct_calls.get(&first), Some(&1));
+        assert!(!bounded.direct_calls.contains_key(&adjacent));
+        assert!(bounded.instruction_ips.iter().all(|ip| *ip < base + 5));
+        assert_eq!(
+            cfg_fingerprint_with_span(&pe, base, Some(5))
+                .unwrap()
+                .conditionals,
+            0
+        );
+
+        let diff = diff_body_calls_ext_with_span(
+            &pe,
+            &[base],
+            &[first].into_iter().collect(),
+            &[("first".to_string(), vec![first])],
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            Some(5),
+        )
+        .expect("diff calls within the attested span");
         assert!(diff.missing.is_empty(), "missing: {:?}", diff.missing);
         assert!(
             diff.hallucinated.is_empty(),

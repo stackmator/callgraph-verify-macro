@@ -37,8 +37,8 @@ use syn::parse::{Parse, ParseStream};
 use syn::{parse_macro_input, Expr, ExprArray, Ident, Lit, LitInt, Token};
 
 use callgraph_verify::{
-    analyze_with_origins, cfg_fingerprint, diff_body_calls_ext, reg_params, tail_referenced,
-    ArgKind, FixupStatus, Pe, Spec,
+    analyze_opt_with_origins_and_span, cfg_fingerprint_with_span, diff_body_calls_ext_with_span,
+    reg_params, tail_referenced, ArgKind, FixupStatus, Pe, Spec,
 };
 
 mod body;
@@ -51,6 +51,8 @@ struct Args {
     /// Reuse another originated free function's source body, but verify that
     /// body independently against this address as well.
     body_from: Option<u64>,
+    /// Exact code-byte span from this origin, for entries adjacent to data.
+    span: Option<u64>,
     fields: Vec<u64>,
     globals: Vec<u64>,
     vtables: Vec<u64>,
@@ -107,6 +109,7 @@ impl Parse for Args {
         let mut a = Args {
             addr,
             body_from: None,
+            span: None,
             fields: Vec::new(),
             globals: Vec::new(),
             vtables: Vec::new(),
@@ -134,7 +137,7 @@ impl Parse for Args {
                         let msg = format!(
                             "[CG-VERIFY-E002 UNKNOWN-ATTR-FLAG] unknown flag `{other}` in \
                              #[origin(...)] — only `unreferenced` is supported as a bare flag. \
-                             Maybe you meant one of: body_from, fields, globals, vtables, vcall_slots, indirect_targets, iat"
+                             Maybe you meant one of: body_from, span, fields, globals, vtables, vcall_slots, indirect_targets, iat"
                         );
                         return Err(syn::Error::new(key.span(), msg));
                     }
@@ -152,6 +155,15 @@ impl Parse for Args {
                     }
                     a.body_from = Some(vals[0]);
                 }
+                "span" => {
+                    if vals.len() != 1 || vals[0] == 0 || vals[0] > 0x10000 {
+                        return Err(syn::Error::new(
+                            key.span(),
+                            "span requires exactly one byte length in 1..=0x10000",
+                        ));
+                    }
+                    a.span = Some(vals[0]);
+                }
                 "fields" => a.fields = vals,
                 "globals" => a.globals = vals,
                 "vtables" => a.vtables = vals,
@@ -161,7 +173,7 @@ impl Parse for Args {
                 other => {
                     let msg = format!(
                         "[CG-VERIFY-E001 UNKNOWN-ATTR-KEY] unknown key `{other}` in \
-                         #[origin(...)] — supported keys: body_from, fields, globals, vtables, \
+                         #[origin(...)] — supported keys: body_from, span, fields, globals, vtables, \
                          vcall_slots, indirect_targets, iat (each takes \
                          `= [0xNN, ...]`). Bare flag: unreferenced"
                     );
@@ -472,6 +484,7 @@ fn arg_shape_check(
     addr: u64,
     map: &corpus::Corpus,
     known_origins: &std::collections::BTreeSet<u64>,
+    span: Option<u64>,
     call_exprs: &[body::CallExpr],
     errors: &mut Vec<error::RichError>,
 ) {
@@ -480,7 +493,7 @@ fn arg_shape_check(
     // them.
     const SKIP_TARGETS: &[u64] = &[0x0040_1f00, 0x0040_1f20];
 
-    let Ok(cg) = analyze_with_origins(pe, addr, known_origins) else {
+    let Ok(cg) = analyze_opt_with_origins_and_span(pe, addr, true, known_origins, span) else {
         return;
     };
     for ce in call_exprs {
@@ -911,7 +924,7 @@ fn verify_impl(attr: TokenStream, item: TokenStream) -> TokenStream {
         }
         let indirect_targets: std::collections::BTreeSet<u64> =
             args.indirect_targets.iter().copied().collect();
-        match diff_body_calls_ext(
+        match diff_body_calls_ext_with_span(
             &pe,
             &[args.addr],
             &known_origins,
@@ -919,6 +932,7 @@ fn verify_impl(attr: TokenStream, item: TokenStream) -> TokenStream {
             &vtable_methods,
             &miss_satisfied,
             &indirect_targets,
+            args.span,
         ) {
             Ok(d) => {
                 // VTABLE-DISPATCH: a direct call to a known vtable method — must be a `vcall`.
@@ -1063,6 +1077,7 @@ fn verify_impl(attr: TokenStream, item: TokenStream) -> TokenStream {
             args.addr,
             &map,
             &known_origins,
+            args.span,
             &facts.exprs,
             &mut errors,
         );
@@ -1080,7 +1095,7 @@ fn verify_impl(attr: TokenStream, item: TokenStream) -> TokenStream {
     // (`0x10`, `0xff`) is indistinguishable from counts / masks / enum
     // values, so an offset check belongs in an explicit `fields = [..]`
     // declaration.
-    match analyze_with_origins(&pe, args.addr, &known_origins) {
+    match analyze_opt_with_origins_and_span(&pe, args.addr, true, &known_origins, args.span) {
         Ok(cg) => {
             let mut referenced: std::collections::BTreeSet<u64> = std::collections::BTreeSet::new();
             // A decoded direct CALL itself pushes its fall-through address
@@ -1170,7 +1185,7 @@ fn verify_impl(attr: TokenStream, item: TokenStream) -> TokenStream {
     // not map 1:1 to source, so only gross structural divergences are
     // flagged. There used to be a `STRICT_CFG=1` opt-in flag — same
     // story as the others, removed.
-    match cfg_fingerprint(&pe, args.addr) {
+    match cfg_fingerprint_with_span(&pe, args.addr, args.span) {
         Ok(fp) => {
             let r = body::cfg_keyword_counts(block_ts.clone());
             // Thresholds chosen to suppress the dominant noise: a SINGLE back-edge is usually
@@ -1251,7 +1266,8 @@ fn verify_impl(attr: TokenStream, item: TokenStream) -> TokenStream {
             // Documented limit: taken-arm inversions WITHIN a class
             // (`==` vs `!=`) are not detectable statically — that stays a
             // hand-audit (compare each ported jcc against `--asm`).
-            match analyze_with_origins(&pe, args.addr, &known_origins) {
+            match analyze_opt_with_origins_and_span(&pe, args.addr, true, &known_origins, args.span)
+            {
                 Ok(cg) => {
                     if cg.equality_branches >= 3 && facts.conds.eq == 0 {
                         note(&format!(

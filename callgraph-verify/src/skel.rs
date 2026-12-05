@@ -22,8 +22,12 @@ const MAX_SPAN: u64 = 0x10000;
 
 /// Decode the whole function, returning every instruction by address plus the set of block
 /// leaders (entry, every in-range branch/switch target, and the fallthrough after a conditional).
-fn decode_all(pe: &Pe, entry: u64) -> (BTreeMap<u64, Instruction>, BTreeSet<u64>) {
-    let (lo, hi) = (entry, entry.saturating_add(MAX_SPAN));
+fn decode_all(
+    pe: &Pe,
+    entry: u64,
+    span: Option<u64>,
+) -> (BTreeMap<u64, Instruction>, BTreeSet<u64>) {
+    let (lo, hi) = (entry, entry.saturating_add(span.unwrap_or(MAX_SPAN)));
     let mut instrs: BTreeMap<u64, Instruction> = BTreeMap::new();
     let mut leaders: BTreeSet<u64> = BTreeSet::new();
     leaders.insert(entry);
@@ -31,6 +35,9 @@ fn decode_all(pe: &Pe, entry: u64) -> (BTreeMap<u64, Instruction>, BTreeSet<u64>
     let mut seen: BTreeSet<u64> = BTreeSet::new();
 
     while let Some(start) = work.pop() {
+        if start < lo || start >= hi {
+            continue;
+        }
         if !seen.insert(start) {
             continue;
         }
@@ -41,11 +48,17 @@ fn decode_all(pe: &Pe, entry: u64) -> (BTreeMap<u64, Instruction>, BTreeSet<u64>
         let mut instr = Instruction::default();
         while dec.can_decode() {
             let ip = dec.ip();
+            if ip >= hi {
+                break;
+            }
             if ip != start && instrs.contains_key(&ip) {
                 break;
             }
             dec.decode_out(&mut instr);
             if instr.is_invalid() {
+                break;
+            }
+            if instr.next_ip() > hi {
                 break;
             }
             instrs.insert(ip, instr);
@@ -162,12 +175,11 @@ struct Block {
 
 /// Build the local CFG of the function at `entry`: ordered blocks with
 /// successors, restricted to VAs in `[entry, entry + MAX_SPAN)`.
-fn build_cfg(pe: &Pe, entry: u64) -> (BTreeMap<u64, Instruction>, Vec<Block>) {
-    let (_, _) = (entry, entry.saturating_add(MAX_SPAN));
-    let (instrs, leaders) = decode_all(pe, entry);
+fn build_cfg(pe: &Pe, entry: u64, span: Option<u64>) -> (BTreeMap<u64, Instruction>, Vec<Block>) {
+    let (instrs, leaders) = decode_all(pe, entry, span);
     let addrs: Vec<u64> = instrs.keys().copied().collect();
     let lo = entry;
-    let hi = entry.saturating_add(MAX_SPAN);
+    let hi = entry.saturating_add(span.unwrap_or(MAX_SPAN));
     let mut blocks: Vec<Block> = Vec::new();
     for &ld in &leaders {
         let mut idx = match addrs.binary_search(&ld) {
@@ -316,10 +328,24 @@ fn dominators(entry: u64, blocks: &[Block]) -> BTreeMap<u64, BTreeSet<u64>> {
 /// across optimization (loops, jump-table switches) plus raw conditional/return counts; the caller
 /// should compare these tolerantly (optimized CFGs do not map 1:1 to source).
 pub fn cfg_fingerprint(pe: &Pe, entry: u64) -> Result<CfgFingerprint, String> {
-    type Key = (u64, u64);
+    cfg_fingerprint_with_span(pe, entry, None)
+}
+
+/// [`cfg_fingerprint`] constrained to an evidence-backed byte span.
+pub fn cfg_fingerprint_with_span(
+    pe: &Pe,
+    entry: u64,
+    span: Option<u64>,
+) -> Result<CfgFingerprint, String> {
+    if span.is_some_and(|n| n == 0 || n > MAX_SPAN) {
+        return Err(format!(
+            "invalid explicit function span {span:?}; expected 1..={MAX_SPAN:#x} bytes"
+        ));
+    }
+    type Key = (u64, u64, Option<u64>);
     static CACHE: OnceLock<Mutex<BTreeMap<Key, Result<CfgFingerprint, String>>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
-    let key = (pe.id(), entry);
+    let key = (pe.id(), entry, span);
     if let Some(result) = cache
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -329,7 +355,7 @@ pub fn cfg_fingerprint(pe: &Pe, entry: u64) -> Result<CfgFingerprint, String> {
         return result;
     }
 
-    let result = cfg_fingerprint_uncached(pe, entry);
+    let result = cfg_fingerprint_uncached(pe, entry, span);
     let mut entries = cache.lock().unwrap_or_else(|e| e.into_inner());
     if entries.len() >= 8192 {
         entries.clear();
@@ -338,15 +364,19 @@ pub fn cfg_fingerprint(pe: &Pe, entry: u64) -> Result<CfgFingerprint, String> {
     result
 }
 
-fn cfg_fingerprint_uncached(pe: &Pe, entry: u64) -> Result<CfgFingerprint, String> {
+fn cfg_fingerprint_uncached(
+    pe: &Pe,
+    entry: u64,
+    span: Option<u64>,
+) -> Result<CfgFingerprint, String> {
     if !pe.is_executable_va(entry) {
         return Err(format!(
             "{entry:#010x} is not inside any PE section\n{}",
             pe.describe_sections(entry)
         ));
     }
-    let (lo, hi) = (entry, entry.saturating_add(MAX_SPAN));
-    let (instrs, blocks) = build_cfg(pe, entry);
+    let (lo, hi) = (entry, entry.saturating_add(span.unwrap_or(MAX_SPAN)));
+    let (instrs, blocks) = build_cfg(pe, entry, span);
     let dom = dominators(entry, &blocks);
     let mut fp = CfgFingerprint::default();
     for b in &blocks {
@@ -413,7 +443,7 @@ pub fn emit_skeleton(pe: &Pe, entry: u64) -> Result<String, String> {
             pe.describe_sections(entry)
         ));
     }
-    let (instrs, blocks) = build_cfg(pe, entry);
+    let (instrs, blocks) = build_cfg(pe, entry, None);
     let _ = &instrs;
 
     // Loop heads = targets of a natural-loop back-edge (a branch from B to T

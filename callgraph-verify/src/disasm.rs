@@ -25,7 +25,7 @@ use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, OpKi
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, OnceLock};
 
-type AnalyzeCacheKey = (u64, u64, bool, Vec<u64>);
+type AnalyzeCacheKey = (u64, u64, bool, Vec<u64>, Option<u64>);
 type AnalyzeCache = Mutex<HashMap<AnalyzeCacheKey, Arc<Result<CallGraph, String>>>>;
 
 /// Upper bound on how far past the entry we follow control flow. Real-world
@@ -482,6 +482,17 @@ pub fn analyze_with_origins(
     analyze_opt_with_origins(pe, entry, true, known_origins)
 }
 
+/// [`analyze_with_origins`] constrained to an evidence-backed byte span from
+/// the entry. The span excludes adjacent data or other routines from the CFG.
+pub fn analyze_with_origins_and_span(
+    pe: &Pe,
+    entry: u64,
+    known_origins: &BTreeSet<u64>,
+    span: u64,
+) -> Result<CallGraph, String> {
+    analyze_opt_with_origins_and_span(pe, entry, true, known_origins, Some(span))
+}
+
 /// Resolve one direct CALL's loaded target, including LE08 self-relative
 /// fixups that are zero placeholders in the on-disk instruction bytes.
 pub fn direct_call_target(pe: &Pe, instr: &Instruction) -> Option<u64> {
@@ -544,6 +555,24 @@ pub fn analyze_opt_with_origins(
     translate_le: bool,
     known_origins: &BTreeSet<u64>,
 ) -> Result<CallGraph, String> {
+    analyze_opt_with_origins_and_span(pe, entry, translate_le, known_origins, None)
+}
+
+/// [`analyze_opt_with_origins`] with an optional maximum byte span grounded
+/// in an explicit code/data boundary. `Some(0)` and spans larger than the
+/// normal analysis limit are rejected instead of silently changing the walk.
+pub fn analyze_opt_with_origins_and_span(
+    pe: &Pe,
+    entry: u64,
+    translate_le: bool,
+    known_origins: &BTreeSet<u64>,
+    span: Option<u64>,
+) -> Result<CallGraph, String> {
+    if span.is_some_and(|n| n == 0 || n > MAX_FN_SPAN) {
+        return Err(format!(
+            "invalid explicit function span {span:?}; expected 1..={MAX_FN_SPAN:#x} bytes"
+        ));
+    }
     // The macro asks for the same entry through several checks (call diff,
     // operand facts, tail-call expansion, and inlining detection). Keep the
     // decoded result per loaded image and mode so those consumers share the
@@ -552,7 +581,7 @@ pub fn analyze_opt_with_origins(
     static CACHE: OnceLock<AnalyzeCache> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let origins_key: Vec<u64> = known_origins.iter().copied().collect();
-    let key = (pe.id(), entry, translate_le, origins_key);
+    let key = (pe.id(), entry, translate_le, origins_key, span);
     if let Some(cached) = cache
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -562,7 +591,7 @@ pub fn analyze_opt_with_origins(
         return (*cached).clone();
     }
 
-    let result = analyze_uncached(pe, entry, translate_le, known_origins);
+    let result = analyze_uncached(pe, entry, translate_le, known_origins, span);
     let mut entries = cache.lock().unwrap_or_else(|e| e.into_inner());
     // This is a process-local build cache, not a general purpose disassembly
     // database. Bound it for long-lived library users that analyze many
@@ -579,6 +608,7 @@ fn analyze_uncached(
     entry: u64,
     translate_le: bool,
     known_origins: &BTreeSet<u64>,
+    span: Option<u64>,
 ) -> Result<CallGraph, String> {
     if !pe.is_executable_va(entry) {
         return Err(format!(
@@ -591,7 +621,7 @@ fn analyze_uncached(
         ..Default::default()
     };
     let lo = entry;
-    let hi = entry.saturating_add(MAX_FN_SPAN);
+    let hi = entry.saturating_add(span.unwrap_or(MAX_FN_SPAN));
 
     let mut work = vec![entry];
     let mut seen: BTreeSet<u64> = BTreeSet::new();
@@ -611,6 +641,9 @@ fn analyze_uncached(
         std::collections::HashMap::new();
 
     while let Some(start) = work.pop() {
+        if start < lo || start >= hi {
+            continue;
+        }
         if !seen.insert(start) {
             continue;
         }
@@ -629,6 +662,9 @@ fn analyze_uncached(
                 break;
             }
             let ip = dec.ip();
+            if ip >= hi {
+                break;
+            }
             if ip != start && seen.contains(&ip) {
                 break; // block already covered by another path
             }
@@ -648,6 +684,11 @@ fn analyze_uncached(
                     cg.decode_error_samples.push((ip, bytes));
                 }
                 break;
+            }
+            if instr.next_ip() > hi {
+                return Err(format!(
+                    "instruction at {ip:#010x} crosses explicit function-span end {hi:#010x}"
+                ));
             }
             cg.instruction_ips.insert(ip);
             cg.max_end = cg.max_end.max(instr.next_ip());

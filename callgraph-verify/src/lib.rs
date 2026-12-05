@@ -19,11 +19,12 @@ pub mod pe;
 pub mod skel;
 
 pub use disasm::{
-    analyze, analyze_opt, analyze_opt_with_origins, analyze_with_origins, reg_params,
-    resolve_thunk, tail_referenced, ArgKind, CallGraph, CallSite,
+    analyze, analyze_opt, analyze_opt_with_origins, analyze_opt_with_origins_and_span,
+    analyze_with_origins, analyze_with_origins_and_span, reg_params, resolve_thunk,
+    tail_referenced, ArgKind, CallGraph, CallSite,
 };
 pub use pe::{FixupStatus, Pe};
-pub use skel::{cfg_fingerprint, CfgFingerprint};
+pub use skel::{cfg_fingerprint, cfg_fingerprint_with_span, CfgFingerprint};
 
 use std::collections::BTreeSet;
 
@@ -502,6 +503,30 @@ pub fn diff_body_calls_ext(
     miss_satisfied: &BTreeSet<u64>,
     indirect_targets: &BTreeSet<u64>,
 ) -> Result<CorpusDiff, String> {
+    diff_body_calls_ext_with_span(
+        pe,
+        own_addrs,
+        corpus,
+        rust_idents,
+        vtable_methods,
+        miss_satisfied,
+        indirect_targets,
+        None,
+    )
+}
+
+/// Like [`diff_body_calls_ext`], with an optional evidence-backed span for
+/// the primary origin. Secondary addresses retain the default analysis span.
+pub fn diff_body_calls_ext_with_span(
+    pe: &Pe,
+    own_addrs: &[u64],
+    corpus: &BTreeSet<u64>,
+    rust_idents: &[(String, Vec<u64>)],
+    vtable_methods: &BTreeSet<u64>,
+    miss_satisfied: &BTreeSet<u64>,
+    indirect_targets: &BTreeSet<u64>,
+    span: Option<u64>,
+) -> Result<CorpusDiff, String> {
     let primary = *own_addrs.first().ok_or("no origin address")?;
     let mut bin_calls = BTreeSet::new();
     // Direct CALL targets only (no tail jumps): feeds the self-recursion
@@ -521,8 +546,9 @@ pub fn diff_body_calls_ext(
     let mut wide_calls: BTreeSet<u64> = BTreeSet::new();
     let mut wide_tail: BTreeSet<u64> = BTreeSet::new();
     for &a in own_addrs {
-        let cg_d = analyze_opt_with_origins(pe, a, false, corpus)?;
-        let cg_w = analyze_opt_with_origins(pe, a, true, corpus)?;
+        let local_span = if a == primary { span } else { None };
+        let cg_d = analyze_opt_with_origins_and_span(pe, a, false, corpus, local_span)?;
+        let cg_w = analyze_opt_with_origins_and_span(pe, a, true, corpus, local_span)?;
         bin_direct.extend(cg_d.call_targets());
         bin_calls.extend(cg_d.call_targets());
         // A tail-call `JMP 0xADDR` out of the body is a real call edge (e.g. a
