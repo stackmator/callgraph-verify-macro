@@ -1,8 +1,8 @@
 #[cfg(test)]
 mod tests {
     use callgraph_verify::{
-        analyze, cfg_fingerprint, diff_body_calls, diff_body_calls_ext, has_direct_branch_target,
-        reg_params, tail_referenced, ArgKind, Pe, Spec,
+        analyze, analyze_with_origins, cfg_fingerprint, diff_body_calls, diff_body_calls_ext,
+        has_direct_branch_target, reg_params, tail_referenced, ArgKind, Pe, Spec,
     };
     use std::process::Command;
 
@@ -2451,6 +2451,57 @@ mod tests {
         assert!(
             !refs.contains(&(g + 4)),
             "unrelated address must not be accepted: {refs:?}"
+        );
+    }
+
+    /// An unconditional transfer to another known origin inside the broad
+    /// decode span is a tail edge, not a block owned by the current origin.
+    #[test]
+    fn test_known_origin_tail_is_a_boundary_for_call_demands() {
+        let base = 0x0040_1000u64;
+        let branch_target = base + 0x20;
+        let child = base + 0x40;
+        let mut code = vec![0x90; 0x80];
+        // A: TEST EAX,EAX; JNE local RET; MOV EAX,1; JMP B; RET.
+        code[0..2].copy_from_slice(&[0x85, 0xc0]);
+        code[2..4].copy_from_slice(&[0x75, 0x0a]);
+        code[4..9].copy_from_slice(&[0xb8, 0x01, 0x00, 0x00, 0x00]);
+        code[9] = 0xe9;
+        let rel = (branch_target as i64 - (base as i64 + 14)) as i32;
+        code[10..14].copy_from_slice(&rel.to_le_bytes());
+        code[14] = 0xc3;
+        // B: CALL C; RET. B's body must not be demanded from A.
+        code[0x20] = 0xe8;
+        let rel = (child as i64 - (branch_target as i64 + 5)) as i32;
+        code[0x21..0x25].copy_from_slice(&rel.to_le_bytes());
+        code[0x25] = 0xc3;
+        code[0x40] = 0xc3;
+        let pe = pe_with_code(&code);
+
+        let unbounded = analyze(&pe, base).expect("analyze without origin boundaries");
+        assert_eq!(unbounded.direct_calls.get(&child), Some(&1));
+
+        let corpus = [branch_target].into_iter().collect();
+        let bounded = analyze_with_origins(&pe, base, &corpus).expect("analyze with boundaries");
+        assert!(bounded.tail_calls.contains(&branch_target));
+        assert!(!bounded.instruction_ips.contains(&branch_target));
+        assert!(bounded.direct_calls.is_empty());
+
+        let rust_idents = vec![("tail_b".to_string(), vec![branch_target])];
+        let diff = diff_body_calls(
+            &pe,
+            &[base],
+            &corpus,
+            &rust_idents,
+            &std::collections::BTreeSet::new(),
+            &std::collections::BTreeSet::new(),
+        )
+        .expect("diff bounded tail call");
+        assert!(diff.missing.is_empty(), "missing: {:?}", diff.missing);
+        assert!(
+            diff.hallucinated.is_empty(),
+            "hallucinated: {:?}",
+            diff.hallucinated
         );
     }
 }

@@ -19,7 +19,8 @@ pub mod pe;
 pub mod skel;
 
 pub use disasm::{
-    analyze, analyze_opt, reg_params, resolve_thunk, tail_referenced, ArgKind, CallGraph, CallSite,
+    analyze, analyze_opt, analyze_opt_with_origins, analyze_with_origins, reg_params,
+    resolve_thunk, tail_referenced, ArgKind, CallGraph, CallSite,
 };
 pub use pe::{FixupStatus, Pe};
 pub use skel::{cfg_fingerprint, CfgFingerprint};
@@ -520,8 +521,8 @@ pub fn diff_body_calls_ext(
     let mut wide_calls: BTreeSet<u64> = BTreeSet::new();
     let mut wide_tail: BTreeSet<u64> = BTreeSet::new();
     for &a in own_addrs {
-        let cg_d = analyze_opt(pe, a, false)?;
-        let cg_w = analyze_opt(pe, a, true)?;
+        let cg_d = analyze_opt_with_origins(pe, a, false, corpus)?;
+        let cg_w = analyze_opt_with_origins(pe, a, true, corpus)?;
         bin_direct.extend(cg_d.call_targets());
         bin_calls.extend(cg_d.call_targets());
         // A tail-call `JMP 0xADDR` out of the body is a real call edge (e.g. a

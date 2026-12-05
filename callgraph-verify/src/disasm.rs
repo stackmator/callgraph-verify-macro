@@ -25,7 +25,7 @@ use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, OpKi
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, OnceLock};
 
-type AnalyzeCacheKey = (u64, u64, bool);
+type AnalyzeCacheKey = (u64, u64, bool, Vec<u64>);
 type AnalyzeCache = Mutex<HashMap<AnalyzeCacheKey, Arc<Result<CallGraph, String>>>>;
 
 /// Upper bound on how far past the entry we follow control flow. Real-world
@@ -473,6 +473,15 @@ pub fn analyze(pe: &Pe, entry: u64) -> Result<CallGraph, String> {
     analyze_opt(pe, entry, true)
 }
 
+/// [`analyze`] with explicit known-origin boundaries.
+pub fn analyze_with_origins(
+    pe: &Pe,
+    entry: u64,
+    known_origins: &BTreeSet<u64>,
+) -> Result<CallGraph, String> {
+    analyze_opt_with_origins(pe, entry, true, known_origins)
+}
+
 /// Resolve one direct CALL's loaded target, including LE08 self-relative
 /// fixups that are zero placeholders in the on-disk instruction bytes.
 pub fn direct_call_target(pe: &Pe, instr: &Instruction) -> Option<u64> {
@@ -523,6 +532,18 @@ pub fn is_call_pop_return_thunk(pe: &Pe, target: u64) -> bool {
 /// the `false` set drives `MISSING` (no new demands), the `true` set drives
 /// acceptance (spelling an arm is faithful).
 pub fn analyze_opt(pe: &Pe, entry: u64, translate_le: bool) -> Result<CallGraph, String> {
+    analyze_opt_with_origins(pe, entry, translate_le, &BTreeSet::new())
+}
+
+/// [`analyze_opt`] while treating known origin entries reached by direct
+/// branches as function boundaries. This keeps a tail jump to a nearby
+/// translated function from merging that function's body into its caller.
+pub fn analyze_opt_with_origins(
+    pe: &Pe,
+    entry: u64,
+    translate_le: bool,
+    known_origins: &BTreeSet<u64>,
+) -> Result<CallGraph, String> {
     // The macro asks for the same entry through several checks (call diff,
     // operand facts, tail-call expansion, and inlining detection). Keep the
     // decoded result per loaded image and mode so those consumers share the
@@ -530,7 +551,8 @@ pub fn analyze_opt(pe: &Pe, entry: u64, translate_le: bool) -> Result<CallGraph,
     // so same-layout binaries with different bytes cannot alias.
     static CACHE: OnceLock<AnalyzeCache> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let key = (pe.id(), entry, translate_le);
+    let origins_key: Vec<u64> = known_origins.iter().copied().collect();
+    let key = (pe.id(), entry, translate_le, origins_key);
     if let Some(cached) = cache
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -540,7 +562,7 @@ pub fn analyze_opt(pe: &Pe, entry: u64, translate_le: bool) -> Result<CallGraph,
         return (*cached).clone();
     }
 
-    let result = analyze_uncached(pe, entry, translate_le);
+    let result = analyze_uncached(pe, entry, translate_le, known_origins);
     let mut entries = cache.lock().unwrap_or_else(|e| e.into_inner());
     // This is a process-local build cache, not a general purpose disassembly
     // database. Bound it for long-lived library users that analyze many
@@ -552,7 +574,12 @@ pub fn analyze_opt(pe: &Pe, entry: u64, translate_le: bool) -> Result<CallGraph,
     result
 }
 
-fn analyze_uncached(pe: &Pe, entry: u64, translate_le: bool) -> Result<CallGraph, String> {
+fn analyze_uncached(
+    pe: &Pe,
+    entry: u64,
+    translate_le: bool,
+    known_origins: &BTreeSet<u64>,
+) -> Result<CallGraph, String> {
     if !pe.is_executable_va(entry) {
         return Err(format!(
             "{entry:#010x} is not inside any mapped image section\n{}",
@@ -705,7 +732,9 @@ fn analyze_uncached(pe: &Pe, entry: u64, translate_le: bool) -> Result<CallGraph
                 FlowControl::UnconditionalBranch => {
                     let t = instr.near_branch_target();
                     cg.direct_branch_targets.insert(t);
-                    if (lo..hi).contains(&t) {
+                    if t != entry && !seen.contains(&t) && known_origins.contains(&t) {
+                        cg.tail_calls.insert(t);
+                    } else if (lo..hi).contains(&t) {
                         // Single-JMP entry stub: a function whose entire
                         // entry block is one unconditional JMP (sibling-call
                         // `JMP tail_target`, ICF forwarder, `jmp` over no

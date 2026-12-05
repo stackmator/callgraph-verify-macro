@@ -37,8 +37,8 @@ use syn::parse::{Parse, ParseStream};
 use syn::{parse_macro_input, Expr, ExprArray, Ident, Lit, LitInt, Token};
 
 use callgraph_verify::{
-    analyze, cfg_fingerprint, diff_body_calls_ext, reg_params, tail_referenced, ArgKind,
-    FixupStatus, Pe, Spec,
+    analyze_with_origins, cfg_fingerprint, diff_body_calls_ext, reg_params, tail_referenced,
+    ArgKind, FixupStatus, Pe, Spec,
 };
 
 mod body;
@@ -471,6 +471,7 @@ fn arg_shape_check(
     pe: &Pe,
     addr: u64,
     map: &corpus::Corpus,
+    known_origins: &std::collections::BTreeSet<u64>,
     call_exprs: &[body::CallExpr],
     errors: &mut Vec<error::RichError>,
 ) {
@@ -479,7 +480,9 @@ fn arg_shape_check(
     // them.
     const SKIP_TARGETS: &[u64] = &[0x0040_1f00, 0x0040_1f20];
 
-    let Ok(cg) = analyze(pe, addr) else { return };
+    let Ok(cg) = analyze_with_origins(pe, addr, known_origins) else {
+        return;
+    };
     for ce in call_exprs {
         // Skip calls with no concrete argument and names we can't resolve uniquely.
         if ce.args.iter().all(|a| matches!(a, body::RustArg::Other))
@@ -772,9 +775,19 @@ fn verify_impl(attr: TokenStream, item: TokenStream) -> TokenStream {
         );
     }
 
+    // Carry the origin boundaries into all later analysis checks as well.
+    let mut known_origins = std::collections::BTreeSet::new();
+
     // (2) address-only body-vs-binary diff, when the corpus root is configured.
     if let Ok(root) = std::env::var("REBUILD_ROOT") {
         let map = corpus::corpus_map(&root);
+        // MZ16 binaries commonly place true function entries within the
+        // generic 64 KiB decode span. Use the source corpus to stop at those
+        // boundaries there; keep the established PE32 analysis unchanged,
+        // where a known origin can also be a deliberately shared code label.
+        if pe.bitness() == 16 {
+            known_origins = map.corpus.clone();
+        }
 
         // CORPUS-GAP self-check: this very function carries `#[origin(addr)]`,
         // so the scan of a correctly-configured REBUILD_ROOT MUST contain
@@ -901,7 +914,7 @@ fn verify_impl(attr: TokenStream, item: TokenStream) -> TokenStream {
         match diff_body_calls_ext(
             &pe,
             &[args.addr],
-            &map.corpus,
+            &known_origins,
             &rust_idents,
             &vtable_methods,
             &miss_satisfied,
@@ -1045,7 +1058,14 @@ fn verify_impl(attr: TokenStream, item: TokenStream) -> TokenStream {
         // `STRICT_ARGS=0` escape hatch (ICF-folded stubs, free-call ABI
         // ambiguity). Same story as DUP_STRICT — if the check is wrong,
         // fix it.
-        arg_shape_check(&pe, args.addr, &map, &facts.exprs, &mut errors);
+        arg_shape_check(
+            &pe,
+            args.addr,
+            &map,
+            &known_origins,
+            &facts.exprs,
+            &mut errors,
+        );
     }
 
     // (3) Operand-fact diff (always on). Every in-image ADDRESS literal
@@ -1060,7 +1080,7 @@ fn verify_impl(attr: TokenStream, item: TokenStream) -> TokenStream {
     // (`0x10`, `0xff`) is indistinguishable from counts / masks / enum
     // values, so an offset check belongs in an explicit `fields = [..]`
     // declaration.
-    match analyze(&pe, args.addr) {
+    match analyze_with_origins(&pe, args.addr, &known_origins) {
         Ok(cg) => {
             let mut referenced: std::collections::BTreeSet<u64> = std::collections::BTreeSet::new();
             // A decoded direct CALL itself pushes its fall-through address
@@ -1231,7 +1251,7 @@ fn verify_impl(attr: TokenStream, item: TokenStream) -> TokenStream {
             // Documented limit: taken-arm inversions WITHIN a class
             // (`==` vs `!=`) are not detectable statically — that stays a
             // hand-audit (compare each ported jcc against `--asm`).
-            match analyze(&pe, args.addr) {
+            match analyze_with_origins(&pe, args.addr, &known_origins) {
                 Ok(cg) => {
                     if cg.equality_branches >= 3 && facts.conds.eq == 0 {
                         note(&format!(
