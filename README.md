@@ -47,6 +47,12 @@ TARGET_EXE = "C:/path/to/target.exe"   # the binary to verify against
 REBUILD_ROOT = "C:/path/to/rebuild"     # rebuild source root for the corpus scan
 ```
 
+For CI jobs that must reject an unconfigured gate, also set
+`CALLGRAPH_VERIFY_REQUIRED=1`. With that setting, any `#[origin]` expansion
+fails with E023 if either `TARGET_EXE` or `REBUILD_ROOT` is missing. Without
+it, the attribute retains its passthrough behavior when `TARGET_EXE` is absent,
+which is useful for downstream builds that intentionally do not run the gate.
+
 Strict checks (`DUP-ADDR`, `MISSING`, `ARG-SHAPE`, `HALLUCINATED-ADDR`, `CFG`)
 are always on. Earlier versions had `STRICT_*=0` / `DUP_STRICT=0` escape
 hatches — those are removed. AI agents were flipping them off to silence
@@ -233,6 +239,9 @@ On every `cargo check`/`cargo build`:
     - `ARG-SHAPE` — concrete arg-kind mismatch at a call site
     - `HALLUCINATED-ADDR` — body bakes an in-image address the binary never references
     - `CFG` — structural CFG divergence (coarse/tolerant)
+    - `CALL-ORDER` — advisory when a branch-free binary body and branch-free Rust body call known origins in different execution order
+    - `E021 POLARITY-NOTE` — includes a signedness warning when typed Rust integer parameters clearly disagree with the binary's signed/unsigned JCC class
+    - `E023 VERIFICATION-REQUIRED` — strict-mode failure if a verification input is missing
     - `DUP-ADDR` — multiple Rust fns claim same binary address → **fatal**
     - `ORIGIN-UNREFERENCED` — attributed address never called/jumped/stored
       in the binary → waive with `#[origin(VA, unreferenced)]` (boot anchors only)

@@ -1,0 +1,7 @@
+error: [CG-VERIFY-E023 VERIFICATION-REQUIRED] verification is required, but REBUILD_ROOT is unset; configure both TARGET_EXE and REBUILD_ROOT
+ --> tests/ui/e023_missing_rebuild_root.rs:3:1
+  |
+3 | #[origin(0x00401000)]
+  | ^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: this error originates in the attribute macro `origin` (in Nightly builds, run with -Z macro-backtrace for more info)

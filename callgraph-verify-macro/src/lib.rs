@@ -20,6 +20,7 @@
 //!   * `TARGET_EXE`     — path to the binary (absent → macro is a no-op)
 //!   * `REBUILD_ROOT`   — rebuild source root for the corpus scan (absent →
 //!     the body-diff is skipped; explicit `fields=` checks still run)
+//!   * `CALLGRAPH_VERIFY_REQUIRED=1` — fail closed if either input is absent
 //!
 //! Strict checks (`DUP-ADDR`, `MISSING`, `ARG-SHAPE`, `HALLUCINATED-ADDR`,
 //! `CFG`) are always on. There used to be `DUP_STRICT=0`,
@@ -281,6 +282,71 @@ fn call_site_count_mismatches(
                 .then_some((target, binary_count, rust_count))
         })
         .collect()
+}
+
+fn straight_line_call_order_mismatch(
+    diff: &callgraph_verify::CorpusDiff,
+    calls: &[body::CallExpr],
+    map: &corpus::Corpus,
+    block: &proc_macro2::TokenStream,
+    has_opaque_macros: bool,
+    lazy_conditions: u32,
+) -> Option<(Vec<u64>, Vec<u64>)> {
+    let binary_all = diff.linear_call_order.as_ref()?;
+    let cfg = body::cfg_keyword_counts(block.clone());
+    let parsed_block = syn::parse2::<syn::Block>(block.clone()).ok()?;
+    struct NestedCallableFinder(bool);
+    impl<'ast> syn::visit::Visit<'ast> for NestedCallableFinder {
+        fn visit_expr_closure(&mut self, _: &'ast syn::ExprClosure) {
+            self.0 = true;
+        }
+        fn visit_item_fn(&mut self, _: &'ast syn::ItemFn) {
+            self.0 = true;
+        }
+    }
+    let mut nested_callable = NestedCallableFinder(false);
+    syn::visit::Visit::visit_block(&mut nested_callable, &parsed_block);
+    if has_opaque_macros
+        || nested_callable.0
+        || cfg.ifs != 0
+        || cfg.matches != 0
+        || cfg.loops != 0
+        || cfg.returns != 0
+        || lazy_conditions != 0
+        || calls
+            .iter()
+            .any(|call| body::DENY.contains(&call.name.as_str()))
+    {
+        return None;
+    }
+
+    let binary: Vec<u64> = binary_all
+        .iter()
+        .copied()
+        .filter(|target| map.corpus.contains(target))
+        .collect();
+    let binary_targets: std::collections::BTreeSet<u64> = binary.iter().copied().collect();
+    let mut rust = Vec::new();
+    for call in calls {
+        let table = if call.is_method {
+            &map.methods
+        } else {
+            &map.free_fns
+        };
+        let Some(origins) = table.get(&call.name) else {
+            continue;
+        };
+        if origins.len() != 1 {
+            return None;
+        }
+        let target = *origins.iter().next()?;
+        // The separate edge check diagnoses calls absent from the binary. Do
+        // not let such a call obscure the ordering relation among real edges.
+        if binary_targets.contains(&target) {
+            rust.push(target);
+        }
+    }
+    (binary != rust).then_some((binary, rust))
 }
 
 /// Render the "skipped files" suffix for E008. A single broken file makes
@@ -606,6 +672,25 @@ fn arg_shape_check(
 fn verify_impl(attr: TokenStream, item: TokenStream) -> TokenStream {
     let args = parse_macro_input!(attr as Args);
     let mut item2 = proc_macro2::TokenStream::from(item);
+
+    if verification_required() {
+        let missing: Vec<&str> = ["TARGET_EXE", "REBUILD_ROOT"]
+            .into_iter()
+            .filter(|name| std::env::var_os(name).is_none())
+            .collect();
+        if !missing.is_empty() {
+            let err = syn::Error::new(
+                proc_macro2::Span::call_site(),
+                format!(
+                    "[CG-VERIFY-E023 VERIFICATION-REQUIRED] verification is required, but {} {} unset; configure both TARGET_EXE and REBUILD_ROOT",
+                    missing.join(" and "),
+                    if missing.len() == 1 { "is" } else { "are" }
+                ),
+            )
+            .to_compile_error();
+            return quote! { #err #item2 }.into();
+        }
+    }
 
     // A real interior entry may share a machine-code body with another entry.
     // Copy the source AST body at expansion time, then run every ordinary
@@ -965,6 +1050,19 @@ fn verify_impl(attr: TokenStream, item: TokenStream) -> TokenStream {
             args.span,
         ) {
             Ok(d) => {
+                if let Some((binary_order, rust_order)) = straight_line_call_order_mismatch(
+                    &d,
+                    &facts.exprs,
+                    &map,
+                    &block_ts,
+                    !facts.macros.is_empty(),
+                    facts.conds.lazy,
+                ) {
+                    note(&format!(
+                        "CALL-ORDER: straight-line origin {:#010x} has binary target order {:?}, but Rust spells {:?}; verify execution order",
+                        args.addr, binary_order, rust_order
+                    ));
+                }
                 // Preserve call-site multiplicity for review. The fatal edge
                 // gate intentionally compares target sets (Rust may factor
                 // or unroll control flow), but if a target with repeated
@@ -1316,6 +1414,30 @@ fn verify_impl(attr: TokenStream, item: TokenStream) -> TokenStream {
             match analyze_opt_with_origins_and_span(&pe, args.addr, true, &known_origins, args.span)
             {
                 Ok(cg) => {
+                    let signature = match &fn_like {
+                        body::FnLike::Free(function) => &function.sig,
+                        body::FnLike::Method(method) => &method.sig,
+                    };
+                    let typed_relations = body::typed_relation_counts(fn_like.block(), signature);
+                    if cg.signed_branches >= 2
+                        && cg.unsigned_branches == 0
+                        && typed_relations.unsigned >= 2
+                        && typed_relations.signed == 0
+                    {
+                        note(&format!(
+                            "[CG-VERIFY-E021 POLARITY-NOTE] origin {:#010x} uses signed JCCs, but Rust compares at least two pairs of unsigned integer parameters; check comparison signedness",
+                            args.addr
+                        ));
+                    } else if cg.unsigned_branches >= 2
+                        && cg.signed_branches == 0
+                        && typed_relations.signed >= 2
+                        && typed_relations.unsigned == 0
+                    {
+                        note(&format!(
+                            "[CG-VERIFY-E021 POLARITY-NOTE] origin {:#010x} uses unsigned JCCs, but Rust compares at least two pairs of signed integer parameters; check comparison signedness",
+                            args.addr
+                        ));
+                    }
                     if cg.equality_branches >= 3 && facts.conds.eq == 0 {
                         note(&format!(
                             "[CG-VERIFY-E021 POLARITY-NOTE] binary at {:#010x} tests equality {} time(s) \
@@ -1413,6 +1535,15 @@ fn verify_impl(attr: TokenStream, item: TokenStream) -> TokenStream {
         }
     }
     quote! { #combined #item2 }.into()
+}
+
+/// Opt into fail-closed behavior for CI jobs that must never build without
+/// the binary and origin corpus. Ordinary downstream builds may intentionally
+/// omit those inputs and still use the attribute as a passthrough.
+fn verification_required() -> bool {
+    std::env::var("CALLGRAPH_VERIFY_REQUIRED")
+        .map(|value| matches!(value.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false)
 }
 
 // ---------------------------------------------------------------------------
@@ -1636,11 +1767,46 @@ pub fn vtable_table(input: TokenStream) -> TokenStream {
 #[cfg(test)]
 mod tests {
     use super::{
-        call_site_count_mismatches, parse_errors_note, vtable_method_map, vtable_only_dispatch_msg,
-        CacheKey,
+        call_site_count_mismatches, parse_errors_note, straight_line_call_order_mismatch,
+        vtable_method_map, vtable_only_dispatch_msg, CacheKey,
     };
     use crate::Pe;
     use quote::{quote, ToTokens};
+
+    fn order_test_corpus() -> crate::corpus::Corpus {
+        use std::collections::{BTreeSet, HashMap};
+        crate::corpus::Corpus {
+            free_fns: [
+                ("first".to_string(), [0x401020].into_iter().collect()),
+                ("second".to_string(), [0x401030].into_iter().collect()),
+            ]
+            .into_iter()
+            .collect(),
+            methods: HashMap::new(),
+            addr2name: HashMap::new(),
+            addr_owners: HashMap::new(),
+            bodies_by_addr: HashMap::new(),
+            corpus: [0x401020, 0x401030].into_iter().collect::<BTreeSet<_>>(),
+            declared_vtables: Vec::new(),
+            macro_defs: HashMap::new(),
+            parse_errors: Vec::new(),
+        }
+    }
+
+    fn order_test_diff(order: Vec<u64>) -> callgraph_verify::CorpusDiff {
+        callgraph_verify::CorpusDiff {
+            addr: 0x401000,
+            direct_call_counts: Default::default(),
+            direct_call_sites: Vec::new(),
+            linear_call_order: Some(order),
+            hallucinated: Vec::new(),
+            inlined_ok: Vec::new(),
+            vtable_dispatch: Vec::new(),
+            missing: Vec::new(),
+            unported: Vec::new(),
+            indirect_calls: 0,
+        }
+    }
 
     #[test]
     fn repeated_binary_call_sites_are_reported_when_rust_spells_one() {
@@ -1656,6 +1822,59 @@ mod tests {
         assert_eq!(
             call_site_count_mismatches(&binary, &facts.exprs, &free_fns, &methods),
             vec![(0x401020, 3, 1)]
+        );
+    }
+
+    #[test]
+    fn straight_line_call_order_matches_and_detects_reversal() {
+        let map = order_test_corpus();
+        let item = quote! { fn caller() { first(); second(); } };
+        let fn_like = crate::body::parse_fn_like(&item).expect("parse function");
+        let facts = crate::body::collect_block_facts(fn_like.block());
+        let block = fn_like.block().to_token_stream();
+        assert_eq!(
+            straight_line_call_order_mismatch(
+                &order_test_diff(vec![0x401020, 0x401030]),
+                &facts.exprs,
+                &map,
+                &block,
+                false,
+                0,
+            ),
+            None
+        );
+
+        let item = quote! { fn caller() { second(); first(); } };
+        let fn_like = crate::body::parse_fn_like(&item).expect("parse function");
+        let facts = crate::body::collect_block_facts(fn_like.block());
+        let block = fn_like.block().to_token_stream();
+        assert_eq!(
+            straight_line_call_order_mismatch(
+                &order_test_diff(vec![0x401020, 0x401030]),
+                &facts.exprs,
+                &map,
+                &block,
+                false,
+                0,
+            ),
+            Some((vec![0x401020, 0x401030], vec![0x401030, 0x401020]))
+        );
+
+        let item = quote! { fn caller() { first(); let callback = || second(); callback(); } };
+        let fn_like = crate::body::parse_fn_like(&item).expect("parse function");
+        let facts = crate::body::collect_block_facts(fn_like.block());
+        let block = fn_like.block().to_token_stream();
+        assert_eq!(
+            straight_line_call_order_mismatch(
+                &order_test_diff(vec![0x401020, 0x401030]),
+                &facts.exprs,
+                &map,
+                &block,
+                false,
+                facts.conds.lazy,
+            ),
+            None,
+            "nested callable bodies make source call order ambiguous"
         );
     }
 

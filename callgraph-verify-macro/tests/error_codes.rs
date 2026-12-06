@@ -22,7 +22,7 @@
 //! E011 VTABLE-DISPATCH, E012 HALLUCINATED,
 //! E013 MISSING, E014 ARG-SHAPE, E015 HALLUCINATED-ADDR, E016 CFG,
 //! E017 ANALYZE, E018 CFG-FINGERPRINT, E019 VTABLE-SLOT, E020 VTABLE-SLOT-OOB,
-//! E022 BODY-SOURCE-UNAVAILABLE.
+//! E022 BODY-SOURCE-UNAVAILABLE, E023 VERIFICATION-REQUIRED.
 //!
 //! ## Workflow
 //!
@@ -277,6 +277,7 @@ fn setup_not_a_pe(manifest_dir: &Path) -> PathBuf {
 /// PE so every PE-dependent code (E005+) can fire.
 #[test]
 fn ui() {
+    std::env::remove_var("CALLGRAPH_VERIFY_REQUIRED");
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let not_a_pe = setup_not_a_pe(&manifest_dir);
     let (pe, corpus) = setup_testdata(&manifest_dir);
@@ -290,10 +291,34 @@ fn ui() {
         t.compile_fail("tests/ui/e022_body_source_unavailable.rs");
     }
 
+    // Strict CI mode must fail closed when either verification input is
+    // absent. Use a dedicated fixture because trybuild caches builds without
+    // considering environment-variable changes.
+    std::env::remove_var("TARGET_EXE");
+    std::env::remove_var("REBUILD_ROOT");
+    std::env::set_var("CALLGRAPH_VERIFY_REQUIRED", "1");
+    {
+        let t = trybuild::TestCases::new();
+        t.compile_fail("tests/ui/e023_verification_required.rs");
+    }
+    std::env::set_var("TARGET_EXE", pe.to_str().unwrap());
+    {
+        let t = trybuild::TestCases::new();
+        t.compile_fail("tests/ui/e023_missing_rebuild_root.rs");
+    }
+    std::env::set_var("REBUILD_ROOT", corpus.to_str().unwrap());
+    std::env::remove_var("TARGET_EXE");
+    {
+        let t = trybuild::TestCases::new();
+        t.compile_fail("tests/ui/e023_missing_target_exe.rs");
+    }
+    std::env::remove_var("CALLGRAPH_VERIFY_REQUIRED");
+
     // Phase2: PE-loaded. Synthetic PE + corpus. Explicit per-fixture names
     // (no glob char-class — earlier `e0[05-9]*.rs` accidentally matched
     // e004 too in some trybuild builds, polluting its .stderr).
     std::env::set_var("TARGET_EXE", pe.to_str().unwrap());
+    std::env::set_var("REBUILD_ROOT", corpus.to_str().unwrap());
     {
         let t = trybuild::TestCases::new();
         // Phase-2 fixtures: every code in 05..=20 except ones we explicitly

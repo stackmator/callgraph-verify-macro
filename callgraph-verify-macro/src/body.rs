@@ -12,8 +12,8 @@ use std::collections::HashSet;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{
-    BinOp, Block, Expr, ExprCall, ExprClosure, ExprLit, ExprMethodCall, ImplItemFn, ItemFn, Lit,
-    Pat, Stmt,
+    BinOp, Block, Expr, ExprCall, ExprClosure, ExprLit, ExprMethodCall, FnArg, ImplItemFn, ItemFn,
+    Lit, Pat, Signature, Stmt, Type,
 };
 
 /// Common std/core/trait method names that collide with generically-named ported
@@ -113,6 +113,87 @@ pub struct CondCounts {
     pub eq: u32,
     pub rel: u32,
     pub lazy: u32,
+}
+
+#[derive(Default, Debug, Eq, PartialEq)]
+pub struct TypedRelationCounts {
+    pub signed: u32,
+    pub unsigned: u32,
+}
+
+/// Count only comparisons whose two operands are named integer parameters
+/// with known, matching signedness. Locals, casts, fields, and mixed operand
+/// types remain unknown so this can inform an advisory without guessing.
+pub fn typed_relation_counts(block: &Block, signature: &Signature) -> TypedRelationCounts {
+    let mut parameter_signedness = std::collections::HashMap::new();
+    for input in &signature.inputs {
+        let FnArg::Typed(input) = input else {
+            continue;
+        };
+        let Pat::Ident(binding) = &*input.pat else {
+            continue;
+        };
+        let Type::Path(ty) = &*input.ty else {
+            continue;
+        };
+        let Some(name) = ty
+            .path
+            .segments
+            .last()
+            .map(|segment| segment.ident.to_string())
+        else {
+            continue;
+        };
+        let signed = match name.as_str() {
+            "i8" | "i16" | "i32" | "i64" | "i128" | "isize" => true,
+            "u8" | "u16" | "u32" | "u64" | "u128" | "usize" => false,
+            _ => continue,
+        };
+        parameter_signedness.insert(binding.ident.to_string(), signed);
+    }
+
+    struct RelationVisitor<'a> {
+        signedness: &'a std::collections::HashMap<String, bool>,
+        counts: TypedRelationCounts,
+    }
+    impl<'ast> Visit<'ast> for RelationVisitor<'_> {
+        fn visit_expr_binary(&mut self, expr: &'ast syn::ExprBinary) {
+            if matches!(
+                expr.op,
+                BinOp::Lt(..) | BinOp::Le(..) | BinOp::Gt(..) | BinOp::Ge(..)
+            ) {
+                let operand_name = |expr: &Expr| match expr {
+                    Expr::Path(path) if path.path.segments.len() == 1 => {
+                        Some(path.path.segments[0].ident.to_string())
+                    }
+                    _ => None,
+                };
+                if let (Some(left), Some(right)) =
+                    (operand_name(&expr.left), operand_name(&expr.right))
+                {
+                    if let (Some(left), Some(right)) =
+                        (self.signedness.get(&left), self.signedness.get(&right))
+                    {
+                        if left == right {
+                            if *left {
+                                self.counts.signed += 1;
+                            } else {
+                                self.counts.unsigned += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            visit::visit_expr_binary(self, expr);
+        }
+    }
+
+    let mut visitor = RelationVisitor {
+        signedness: &parameter_signedness,
+        counts: TypedRelationCounts::default(),
+    };
+    visitor.visit_block(block);
+    visitor.counts
 }
 
 struct FnBodyVisitor {
@@ -222,6 +303,11 @@ impl<'ast> Visit<'ast> for FnBodyVisitor {
     }
 
     fn visit_expr_call(&mut self, e: &'ast ExprCall) {
+        // Visit the callee expression and arguments before recording the call:
+        // in `outer(inner())`, Rust evaluates `inner` before invoking `outer`.
+        // This post-order is used only by the straight-line call-order note;
+        // name-set and argument-shape checks are unaffected.
+        visit::visit_expr_call(self, e);
         if let Expr::Path(p) = &*e.func {
             if let Some(seg) = p.path.segments.last() {
                 let name = seg.ident.to_string();
@@ -237,10 +323,10 @@ impl<'ast> Visit<'ast> for FnBodyVisitor {
                 self.facts.names.plain.insert(name);
             }
         }
-        visit::visit_expr_call(self, e);
     }
 
     fn visit_expr_method_call(&mut self, m: &'ast ExprMethodCall) {
+        visit::visit_expr_method_call(self, m);
         let name = m.method.to_string();
         self.facts.exprs.push(CallExpr {
             name: name.clone(),
@@ -249,7 +335,6 @@ impl<'ast> Visit<'ast> for FnBodyVisitor {
             span: m.span(),
         });
         self.facts.names.method.insert(name);
-        visit::visit_expr_method_call(self, m);
     }
 
     fn visit_expr_binary(&mut self, e: &'ast syn::ExprBinary) {
@@ -818,6 +903,28 @@ mod tests {
             facts.exprs.len() == 1 && facts.exprs[0].is_method,
             "{:?}",
             facts.exprs
+        );
+    }
+
+    #[test]
+    fn nested_calls_are_recorded_in_evaluation_order() {
+        let facts = facts_of("fn f() { outer(inner()); receiver().method(argument()); }");
+        let names: Vec<_> = facts.exprs.iter().map(|call| call.name.as_str()).collect();
+        assert_eq!(names, ["inner", "outer", "receiver", "argument", "method"]);
+    }
+
+    #[test]
+    fn typed_relation_counts_ignore_unknown_operands() {
+        let f: ItemFn = syn::parse_str(
+            "fn f(a: u16, b: u16, c: i32, d: i32) { if a < b {} if c >= d {} if (a as i16) < (b as i16) {} }",
+        )
+        .expect("parse fn");
+        assert_eq!(
+            typed_relation_counts(&f.block, &f.sig),
+            TypedRelationCounts {
+                signed: 1,
+                unsigned: 1,
+            }
         );
     }
 

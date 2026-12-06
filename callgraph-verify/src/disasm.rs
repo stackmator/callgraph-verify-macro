@@ -81,6 +81,9 @@ pub enum ArgKind {
 /// is the pushed args in source (left-to-right) order. `None`/empty means "not recovered in-block".
 #[derive(Debug, Clone, Default)]
 pub struct CallSite {
+    /// Address of the decoded CALL instruction, used for deterministic
+    /// straight-line call-order verification.
+    pub ip: u64,
     pub target: u64,
     pub ecx: Option<ArgKind>,
     pub edx: Option<ArgKind>,
@@ -726,7 +729,8 @@ fn analyze_uncached(
                         if target != 0 {
                             *cg.direct_calls.entry(target).or_insert(0) += 1;
                             let prior = &block_buf[..block_buf.len() - 1]; // exclude the CALL itself
-                            let cs = recover_call_site(pe, prior, target);
+                            let mut cs = recover_call_site(pe, prior, target);
+                            cs.ip = ip;
                             cg.call_sites.push(cs);
                         }
                     }

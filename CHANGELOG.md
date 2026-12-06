@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.17] - 2026-12-06
+
+### Added
+
+- Add `CALLGRAPH_VERIFY_REQUIRED=1`, which emits E023 when `TARGET_EXE` or
+  `REBUILD_ROOT` is missing, so CI can fail closed on a disabled gate.
+- Preserve direct CALL instruction addresses and report `CALL-ORDER` when a
+  branch-free origin and branch-free Rust body order known calls differently.
+- Extend E021 advisory checks to flag clear signed/unsigned comparison
+  mismatches when both operands are typed integer parameters.
+
+### Fixed
+
+- Collect nested Rust calls in evaluation order (`inner()` before
+  `outer(inner())`) for call-order diagnostics.
+
 ## [0.1.16] - 2026-12-06
 
 ### Fixed

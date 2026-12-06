@@ -433,6 +433,15 @@ pub struct CorpusDiff {
     /// over the origins supplied to the diff. This preserves site multiplicity
     /// that `call_targets()` intentionally collapses for edge-set checks.
     pub direct_call_counts: BTreeMap<u64, u32>,
+    /// Direct CALL instructions in the analyzed origin(s), ordered by
+    /// instruction address. This is only a control-flow execution order when
+    /// the origin has a single straight-line path; callers must check that
+    /// precondition before comparing it with source order.
+    pub direct_call_sites: Vec<(u64, u64)>,
+    /// Target sequence when this origin has exactly one straight-line path;
+    /// `None` when branches, indirect calls, or multiple entries make source
+    /// order ambiguous.
+    pub linear_call_order: Option<Vec<u64>>,
     /// Rust calls a ported fn the binary never calls (and didn't inline) — invented.
     pub hallucinated: Vec<(String, Vec<u64>)>,
     /// Rust calls a ported fn the binary inlines — reclassified faithful.
@@ -539,6 +548,8 @@ pub fn diff_body_calls_ext_with_span(
     // stays out of this set.
     let mut bin_direct = BTreeSet::new();
     let mut direct_call_counts = BTreeMap::new();
+    let mut direct_call_sites = Vec::new();
+    let mut linear_call_order_safe = own_addrs.len() == 1;
     let mut bin_tail = BTreeSet::new();
     let mut wide_extras = BTreeSet::new();
     let mut footprint = BTreeSet::new();
@@ -569,6 +580,13 @@ pub fn diff_body_calls_ext_with_span(
         let cg_w = analyze_opt_with_origins_and_span(pe, a, true, analysis_origins, local_span)?;
         for (&target, &count) in &cg_d.direct_calls {
             *direct_call_counts.entry(target).or_insert(0) += count;
+        }
+        direct_call_sites.extend(cg_d.call_sites.iter().map(|site| (site.ip, site.target)));
+        if cg_d.indirect_calls != 0
+            || !cg_d.direct_branch_targets.is_empty()
+            || !cg_d.tail_calls.is_empty()
+        {
+            linear_call_order_safe = false;
         }
         bin_direct.extend(cg_d.call_targets());
         bin_calls.extend(cg_d.call_targets());
@@ -602,6 +620,13 @@ pub fn diff_body_calls_ext_with_span(
         footprint.extend(cg_w.footprint());
         indirect += cg_w.indirect_calls;
     }
+    direct_call_sites.sort_unstable_by_key(|(ip, _)| *ip);
+    let linear_call_order = linear_call_order_safe.then(|| {
+        direct_call_sites
+            .iter()
+            .map(|(_, target)| *target)
+            .collect()
+    });
     // Wide acceptance set: `bin_calls` plus, per function, its executable-section
     // code-pointer immediates and one level of each tail-callee's direct calls.
     // - A code-pointer immediate (`PUSH 0xADDR` / `MOV reg,0xADDR` with ADDR in a
@@ -728,6 +753,8 @@ pub fn diff_body_calls_ext_with_span(
     Ok(CorpusDiff {
         addr: primary,
         direct_call_counts,
+        direct_call_sites,
+        linear_call_order,
         hallucinated,
         inlined_ok,
         vtable_dispatch,

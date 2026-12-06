@@ -77,6 +77,8 @@ pub enum Code {
     Polarity,
     /// A `body_from` source is unavailable or invalid. E022.
     BodySourceUnavailable,
+    /// Strict verification is enabled but a required input is unset. E023.
+    VerificationRequired,
 }
 
 impl Code {
@@ -104,6 +106,7 @@ impl Code {
             Code::VTableSlotOob => "E020",
             Code::Polarity => "E021",
             Code::BodySourceUnavailable => "E022",
+            Code::VerificationRequired => "E023",
         }
     }
 
@@ -131,6 +134,7 @@ impl Code {
             Code::VTableSlotOob => "VTABLE-SLOT-OOB",
             Code::Polarity => "POLARITY",
             Code::BodySourceUnavailable => "BODY-SOURCE-UNAVAILABLE",
+            Code::VerificationRequired => "VERIFICATION-REQUIRED",
         }
     }
 
@@ -302,6 +306,7 @@ mod tests {
             ("E020", "VTABLE-SLOT-OOB", VTableSlotOob),
             ("E021", "POLARITY", Polarity),
             ("E022", "BODY-SOURCE-UNAVAILABLE", BodySourceUnavailable),
+            ("E023", "VERIFICATION-REQUIRED", VerificationRequired),
         ];
         for (number, label, code) in cases {
             assert_eq!(code.number(), *number, "number drift for {:?}", code);
