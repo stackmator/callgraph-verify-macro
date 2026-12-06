@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.16] - 2026-12-06
+
+### Fixed
+
+- Include calls and branch facts from a locally-bound closure when the
+  enclosing function invokes that closure in the same block. Unused closures,
+  escaped callback bodies, and local function bodies remain separate callable
+  regions and do not satisfy the enclosing origin's checks.
+
 ## [0.1.15] - 2026-12-06
 
 ### Added

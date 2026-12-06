@@ -11,7 +11,10 @@ use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
 use std::collections::HashSet;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
-use syn::{BinOp, Block, Expr, ExprCall, ExprLit, ExprMethodCall, ImplItemFn, ItemFn, Lit, Pat};
+use syn::{
+    BinOp, Block, Expr, ExprCall, ExprClosure, ExprLit, ExprMethodCall, ImplItemFn, ItemFn, Lit,
+    Pat, Stmt,
+};
 
 /// Common std/core/trait method names that collide with generically-named ported
 /// fns; resolving them by bare name is unreliable, so they're excluded (same list
@@ -160,11 +163,58 @@ impl FnBodyVisitor {
 }
 
 impl<'ast> Visit<'ast> for FnBodyVisitor {
-    fn visit_expr_closure(&mut self, _e: &'ast syn::ExprClosure) {
-        // A closure body is a separate callable region. Its calls and branch
-        // predicates do not execute merely because the enclosing function
-        // constructs the closure, so they cannot satisfy the enclosing
+    fn visit_block(&mut self, block: &'ast Block) {
+        // A closure assigned to a local is a separate callable region unless
+        // this block invokes that local directly. Include the body only for
+        // locally invoked closures: otherwise calls and branches inside an
+        // unused or escaped callback could incorrectly satisfy the enclosing
         // origin's direct-call/CFG checks.
+        let mut closure_names = HashSet::new();
+        for stmt in &block.stmts {
+            let Stmt::Local(local) = stmt else {
+                continue;
+            };
+            let Pat::Ident(binding) = &local.pat else {
+                continue;
+            };
+            if local
+                .init
+                .as_ref()
+                .is_some_and(|init| matches!(&*init.expr, Expr::Closure(_)))
+            {
+                closure_names.insert(binding.ident.to_string());
+            }
+        }
+        let mut closure_calls = ClosureCallVisitor::new(closure_names.clone());
+        closure_calls.visit_block(block);
+
+        let invoked = closure_calls.invoked;
+        for stmt in &block.stmts {
+            let Stmt::Local(local) = stmt else {
+                continue;
+            };
+            let Pat::Ident(binding) = &local.pat else {
+                continue;
+            };
+            let Some(init) = &local.init else {
+                continue;
+            };
+            let Expr::Closure(closure) = &*init.expr else {
+                continue;
+            };
+            if invoked.contains(&binding.ident.to_string()) {
+                self.visit_expr(&closure.body);
+            }
+        }
+
+        // The normal walk visits closure expressions too, but the override
+        // below keeps their bodies opaque so an invoked body is counted once.
+        visit::visit_block(self, block);
+    }
+
+    fn visit_expr_closure(&mut self, _e: &'ast ExprClosure) {
+        // Closure bodies are visited explicitly by visit_block only when the
+        // closure is invoked through its locally-bound name in that block.
     }
 
     fn visit_item_fn(&mut self, _f: &'ast syn::ItemFn) {
@@ -243,6 +293,74 @@ impl<'ast> Visit<'ast> for FnBodyVisitor {
         // stream — calls/loops inside it cannot be statically verified. The
         // macro surfaces `macros` as an OPAQUE-MACRO note instead.
     }
+}
+
+#[derive(Default)]
+struct ClosureCallVisitor {
+    candidates: HashSet<String>,
+    invoked: HashSet<String>,
+    shadowed: Vec<HashSet<String>>,
+    depth: usize,
+}
+
+impl ClosureCallVisitor {
+    fn new(candidates: HashSet<String>) -> Self {
+        Self {
+            candidates,
+            invoked: HashSet::new(),
+            shadowed: Vec::new(),
+            depth: 0,
+        }
+    }
+
+    fn is_shadowed(&self, name: &str) -> bool {
+        self.shadowed.iter().any(|scope| scope.contains(name))
+    }
+}
+
+impl<'ast> Visit<'ast> for ClosureCallVisitor {
+    fn visit_block(&mut self, block: &'ast Block) {
+        if self.depth > 0 {
+            let mut shadowed = HashSet::new();
+            for stmt in &block.stmts {
+                let Stmt::Local(local) = stmt else {
+                    continue;
+                };
+                let Pat::Ident(binding) = &local.pat else {
+                    continue;
+                };
+                let name = binding.ident.to_string();
+                if self.candidates.contains(&name) {
+                    shadowed.insert(name);
+                }
+            }
+            self.shadowed.push(shadowed);
+        }
+        self.depth += 1;
+        visit::visit_block(self, block);
+        self.depth -= 1;
+        if self.depth > 0 {
+            self.shadowed.pop();
+        }
+    }
+
+    fn visit_expr_call(&mut self, call: &'ast ExprCall) {
+        if let Expr::Path(path) = &*call.func {
+            if let Some(segment) = path.path.segments.last() {
+                let name = segment.ident.to_string();
+                if self.candidates.contains(&name) && !self.is_shadowed(&name) {
+                    self.invoked.insert(name);
+                }
+            }
+        }
+        // Calls and arguments in the current block can contain nested control
+        // flow, but closure and local-function bodies are separate regions.
+        visit::visit_expr_call(self, call);
+    }
+
+    fn visit_expr_closure(&mut self, _closure: &'ast ExprClosure) {}
+
+    fn visit_item_fn(&mut self, _function: &'ast ItemFn) {}
 }
 
 /// Harvest [`FnBodyFacts`] from a parsed block. Syn-based on purpose: the
@@ -743,6 +861,37 @@ mod tests {
         assert!(!facts.names.plain.contains("hidden_closure_call"));
         assert!(!facts.names.plain.contains("hidden_local_call"));
         assert_eq!(facts.conds.eq, 0);
+    }
+
+    #[test]
+    fn locally_invoked_closure_body_contributes_its_call_and_branch_facts() {
+        let facts =
+            facts_of("fn f() { let callback = || { real_call(); if value == 1 {} }; callback(); }");
+        assert!(
+            facts.names.plain.contains("real_call"),
+            "{:?}",
+            facts.names.plain
+        );
+        assert_eq!(facts.conds.eq, 1);
+        assert_eq!(
+            facts
+                .exprs
+                .iter()
+                .filter(|call| call.name == "real_call")
+                .count(),
+            1,
+            "{:?}",
+            facts.exprs
+        );
+    }
+
+    #[test]
+    fn nested_closure_shadow_does_not_invoke_outer_binding() {
+        let facts = facts_of(
+            "fn f() { let callback = || outer_call(); { let callback = || inner_call(); callback(); } }",
+        );
+        assert!(!facts.names.plain.contains("outer_call"));
+        assert!(facts.names.plain.contains("inner_call"));
     }
 
     /// Path-qualified calls record just the trailing segment (B-04).
