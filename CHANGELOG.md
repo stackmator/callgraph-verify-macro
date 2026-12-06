@@ -20,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Keep the full source origin corpus for PE32 MISSING/UNPORTED classification
+  while leaving PE32 disassembly unbounded as before. The macro had passed an
+  empty boundary set to both jobs, so every direct callee was incorrectly
+  reported as unported and MISSING checks could not fire.
 - Include short conditional (`Jcc rel8`) and LOOP/JCXZ-family targets in the
   `ORIGIN-UNREFERENCED` reference scan. This prevents false rejection of valid
   function or block entries reached only by those branches.

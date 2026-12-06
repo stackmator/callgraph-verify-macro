@@ -927,7 +927,7 @@ fn verify_impl(attr: TokenStream, item: TokenStream) -> TokenStream {
         match diff_body_calls_ext_with_span(
             &pe,
             &[args.addr],
-            &known_origins,
+            &map.corpus,
             &rust_idents,
             &vtable_methods,
             &miss_satisfied,

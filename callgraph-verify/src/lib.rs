@@ -545,10 +545,23 @@ pub fn diff_body_calls_ext_with_span(
     // body that spells an arm's CALL is faithful (fixes the old E012).
     let mut wide_calls: BTreeSet<u64> = BTreeSet::new();
     let mut wide_tail: BTreeSet<u64> = BTreeSet::new();
+    // The source corpus serves two roles: resolving Rust calls to ported
+    // origins, and bounding disassembly when a later true origin begins.
+    // For PE32, retain the established unbounded analysis (shared labels can
+    // be inside another body's instruction range), but still use the full
+    // corpus for the MISSING/UNPORTED classification below. MZ16 requires
+    // origin boundaries because function entries can share a broad decode
+    // span.
+    let empty_boundaries = BTreeSet::new();
+    let analysis_origins = if pe.bitness() == 16 {
+        corpus
+    } else {
+        &empty_boundaries
+    };
     for &a in own_addrs {
         let local_span = if a == primary { span } else { None };
-        let cg_d = analyze_opt_with_origins_and_span(pe, a, false, corpus, local_span)?;
-        let cg_w = analyze_opt_with_origins_and_span(pe, a, true, corpus, local_span)?;
+        let cg_d = analyze_opt_with_origins_and_span(pe, a, false, analysis_origins, local_span)?;
+        let cg_w = analyze_opt_with_origins_and_span(pe, a, true, analysis_origins, local_span)?;
         bin_direct.extend(cg_d.call_targets());
         bin_calls.extend(cg_d.call_targets());
         // A tail-call `JMP 0xADDR` out of the body is a real call edge (e.g. a
