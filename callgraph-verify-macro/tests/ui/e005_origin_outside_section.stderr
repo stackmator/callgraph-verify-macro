@@ -5,7 +5,7 @@ error:   [CG-VERIFY-E005 ORIGIN-OUTSIDE-SECTION] 0xffff0000 is outside every PE 
 10 | pub fn f() {}
    |     ^^
 
-error:   [CG-VERIFY-E007 DECLARED-FACTS] 0xffff0000 is not inside any PE section of this image
+error:   [CG-VERIFY-E007 DECLARED-FACTS] 0xffff0000 is not inside any mapped image section
            .text    [0x00401000..0x00401200) (512 bytes)
            .rdata   [0x00a00000..0x00a00200) (512 bytes)
            .rdata2  [0x00a01000..0x00a01200) (512 bytes)
@@ -23,7 +23,7 @@ error:   [CG-VERIFY-E008 CORPUS-GAP] origin 0xffff0000 is not in the corpus scan
 10 | pub fn f() {}
    |     ^^
 
-error:   [CG-VERIFY-E017 ANALYZE] analyze 0xffff0000: 0xffff0000 is not inside any PE section of this image
+error:   [CG-VERIFY-E017 ANALYZE] analyze 0xffff0000: 0xffff0000 is not inside any mapped image section
            .text    [0x00401000..0x00401200) (512 bytes)
            .rdata   [0x00a00000..0x00a00200) (512 bytes)
            .rdata2  [0x00a01000..0x00a01200) (512 bytes)
@@ -33,7 +33,7 @@ error:   [CG-VERIFY-E017 ANALYZE] analyze 0xffff0000: 0xffff0000 is not inside a
 10 | pub fn f() {}
    |     ^^
 
-error:   [CG-VERIFY-E017 ANALYZE] operand check 0xffff0000: 0xffff0000 is not inside any PE section of this image
+error:   [CG-VERIFY-E017 ANALYZE] operand check 0xffff0000: 0xffff0000 is not inside any mapped image section
            .text    [0x00401000..0x00401200) (512 bytes)
            .rdata   [0x00a00000..0x00a00200) (512 bytes)
            .rdata2  [0x00a01000..0x00a01200) (512 bytes)

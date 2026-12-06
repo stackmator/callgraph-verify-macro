@@ -26,7 +26,7 @@ pub use disasm::{
 pub use pe::{FixupStatus, Pe};
 pub use skel::{cfg_fingerprint, cfg_fingerprint_with_span, CfgFingerprint};
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// One declared expectation for a function, checked against the binary's facts.
 #[derive(Default)]
@@ -429,6 +429,10 @@ pub fn diff_calls(
 /// Result of diffing a Rust function's *resolved body calls* against the binary.
 pub struct CorpusDiff {
     pub addr: u64,
+    /// Number of distinct direct CALL instructions to each target, aggregated
+    /// over the origins supplied to the diff. This preserves site multiplicity
+    /// that `call_targets()` intentionally collapses for edge-set checks.
+    pub direct_call_counts: BTreeMap<u64, u32>,
     /// Rust calls a ported fn the binary never calls (and didn't inline) — invented.
     pub hallucinated: Vec<(String, Vec<u64>)>,
     /// Rust calls a ported fn the binary inlines — reclassified faithful.
@@ -534,6 +538,7 @@ pub fn diff_body_calls_ext_with_span(
     // spelled; a self tail-JMP is a loop (covered by the CFG gate), so it
     // stays out of this set.
     let mut bin_direct = BTreeSet::new();
+    let mut direct_call_counts = BTreeMap::new();
     let mut bin_tail = BTreeSet::new();
     let mut wide_extras = BTreeSet::new();
     let mut footprint = BTreeSet::new();
@@ -562,6 +567,9 @@ pub fn diff_body_calls_ext_with_span(
         let local_span = if a == primary { span } else { None };
         let cg_d = analyze_opt_with_origins_and_span(pe, a, false, analysis_origins, local_span)?;
         let cg_w = analyze_opt_with_origins_and_span(pe, a, true, analysis_origins, local_span)?;
+        for (&target, &count) in &cg_d.direct_calls {
+            *direct_call_counts.entry(target).or_insert(0) += count;
+        }
         bin_direct.extend(cg_d.call_targets());
         bin_calls.extend(cg_d.call_targets());
         // A tail-call `JMP 0xADDR` out of the body is a real call edge (e.g. a
@@ -572,6 +580,16 @@ pub fn diff_body_calls_ext_with_span(
         tail_targets.extend(&cg_d.tail_calls);
         wide_calls.extend(cg_w.call_targets());
         wide_tail.extend(&cg_w.tail_calls);
+        // PE32 disassembly remains unbounded to preserve shared interior
+        // blocks, so a JMP to a known origin may be followed as local code
+        // instead of classified as a tail edge. Preserve that verified
+        // unconditional transfer as an acceptance edge without demanding
+        // calls made later in the destination body.
+        wide_calls.extend(
+            cg_w.unconditional_branch_targets
+                .intersection(corpus)
+                .copied(),
+        );
         // Code-pointer immediates widen acceptance only (folded into
         // `bin_calls_wide` below, never into the MISSING requirement); staged here
         // so the walk stays single-pass.
@@ -709,6 +727,7 @@ pub fn diff_body_calls_ext_with_span(
     let unported: Vec<u64> = unported.into_iter().collect();
     Ok(CorpusDiff {
         addr: primary,
+        direct_call_counts,
         hallucinated,
         inlined_ok,
         vtable_dispatch,

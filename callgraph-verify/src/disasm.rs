@@ -114,6 +114,11 @@ pub struct CallGraph {
     /// including intra-function labels. Operand validation can accept these
     /// addresses when a port explicitly represents a guest control-flow PC.
     pub direct_branch_targets: BTreeSet<u64>,
+    /// Destinations of decoded direct unconditional JMP instructions,
+    /// regardless of whether the recursive walk treats them as local blocks.
+    /// A known origin may be a shared entry inside a PE32 walk's broad span;
+    /// this preserves that genuine control-transfer edge for call acceptance.
+    pub unconditional_branch_targets: BTreeSet<u64>,
     pub indirect_calls: u32,
     pub indirect_jumps: u32,
     /// vtable slot displacements seen in `CALL/JMP [reg+0xNN]`.
@@ -663,6 +668,17 @@ fn analyze_uncached(
             }
             let ip = dec.ip();
             if ip >= hi {
+                // An explicit span is a caller-supplied function boundary,
+                // not permission to silently truncate a reachable
+                // fallthrough path. A valid terminal instruction (RET,
+                // INT 21h/AH=4Ch, or an out-of-span branch) exits the block
+                // before this point. Reaching `hi` by sequential decode
+                // means the evidence-backed span clipped live code.
+                if span.is_some() && ip == hi {
+                    return Err(format!(
+                        "reachable fallthrough at {ip:#010x} reaches explicit function-span end"
+                    ));
+                }
                 break;
             }
             if ip != start && seen.contains(&ip) {
@@ -773,6 +789,7 @@ fn analyze_uncached(
                 FlowControl::UnconditionalBranch => {
                     let t = instr.near_branch_target();
                     cg.direct_branch_targets.insert(t);
+                    cg.unconditional_branch_targets.insert(t);
                     if t != entry && !seen.contains(&t) && known_origins.contains(&t) {
                         cg.tail_calls.insert(t);
                     } else if (lo..hi).contains(&t) {

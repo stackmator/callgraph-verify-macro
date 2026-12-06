@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.15] - 2026-12-06
+
+### Added
+
+- Keep per-target direct CALL-site counts through the body diff and emit an
+  advisory when the Rust body's static call-expression count differs.
+
+### Fixed
+
+- Reject an explicit origin span reached by a live fallthrough path before a
+  terminal instruction, preventing a clipped span from silently truncating
+  verification.
+- Exclude nested closure and local-function bodies from the enclosing
+  function's call and branch facts.
+- Accept a direct Rust call to a known PE32 origin reached by an unconditional
+  JMP, even when broad CFG traversal follows that shared destination inline.
+
 ## [Unreleased]
 
 ### Added

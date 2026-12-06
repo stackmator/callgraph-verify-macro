@@ -253,6 +253,36 @@ fn note(msg: &str) {
     }
 }
 
+fn call_site_count_mismatches(
+    binary_counts: &std::collections::BTreeMap<u64, u32>,
+    calls: &[body::CallExpr],
+    free_fns: &std::collections::HashMap<String, std::collections::HashSet<u64>>,
+    methods: &std::collections::HashMap<String, std::collections::HashSet<u64>>,
+) -> Vec<(u64, u32, u32)> {
+    let mut rust_counts = std::collections::BTreeMap::<u64, u32>::new();
+    for call in calls {
+        if body::DENY.contains(&call.name.as_str()) {
+            continue;
+        }
+        let table = if call.is_method { methods } else { free_fns };
+        if let Some(origins) = table.get(&call.name) {
+            if origins.len() == 1 {
+                *rust_counts
+                    .entry(*origins.iter().next().unwrap())
+                    .or_insert(0) += 1;
+            }
+        }
+    }
+    binary_counts
+        .iter()
+        .filter_map(|(&target, &binary_count)| {
+            let rust_count = rust_counts.get(&target).copied().unwrap_or(0);
+            (rust_count > 0 && binary_count != rust_count && (binary_count > 1 || rust_count > 1))
+                .then_some((target, binary_count, rust_count))
+        })
+        .collect()
+}
+
 /// Render the "skipped files" suffix for E008. A single broken file makes
 /// every origin inside it report a misleading CORPUS-GAP with no hint at
 /// the real cause; naming the skipped files turns it actionable. Capped so
@@ -935,6 +965,23 @@ fn verify_impl(attr: TokenStream, item: TokenStream) -> TokenStream {
             args.span,
         ) {
             Ok(d) => {
+                // Preserve call-site multiplicity for review. The fatal edge
+                // gate intentionally compares target sets (Rust may factor
+                // or unroll control flow), but if a target with repeated
+                // machine CALL instructions is spelled a different number
+                // of times in the Rust body, surface that discrepancy rather
+                // than silently discarding the binary counts.
+                for (target, binary_count, rust_count) in call_site_count_mismatches(
+                    &d.direct_call_counts,
+                    &facts.exprs,
+                    &map.free_fns,
+                    &map.methods,
+                ) {
+                    note(&format!(
+                        "CALL-SITE-COUNT: origin {:#010x} has {binary_count} direct binary CALL site(s) to {target:#010x}, while the Rust body spells {rust_count}; review whether the control-flow translation preserves each call path",
+                        args.addr
+                    ));
+                }
                 // VTABLE-DISPATCH: a direct call to a known vtable method — must be a `vcall`.
                 // The vtable is declared, so the call CAN be made virtually — a direct call is
                 // never faithful, regardless of any marker.
@@ -1588,9 +1635,29 @@ pub fn vtable_table(input: TokenStream) -> TokenStream {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_errors_note, vtable_method_map, vtable_only_dispatch_msg, CacheKey};
+    use super::{
+        call_site_count_mismatches, parse_errors_note, vtable_method_map, vtable_only_dispatch_msg,
+        CacheKey,
+    };
     use crate::Pe;
     use quote::{quote, ToTokens};
+
+    #[test]
+    fn repeated_binary_call_sites_are_reported_when_rust_spells_one() {
+        let item = quote! { fn caller() { callee(); } };
+        let fn_like = crate::body::parse_fn_like(&item).expect("parse function");
+        let facts = crate::body::collect_block_facts(fn_like.block());
+        let binary = [(0x401020, 3)].into_iter().collect();
+        let free_fns = [("callee".to_string(), [0x401020].into_iter().collect())]
+            .into_iter()
+            .collect();
+        let methods = std::collections::HashMap::new();
+
+        assert_eq!(
+            call_site_count_mismatches(&binary, &facts.exprs, &free_fns, &methods),
+            vec![(0x401020, 3, 1)]
+        );
+    }
 
     #[test]
     fn function_body_token_stream_preserves_cfg_keywords() {

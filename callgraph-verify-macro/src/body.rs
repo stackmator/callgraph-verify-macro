@@ -160,6 +160,17 @@ impl FnBodyVisitor {
 }
 
 impl<'ast> Visit<'ast> for FnBodyVisitor {
+    fn visit_expr_closure(&mut self, _e: &'ast syn::ExprClosure) {
+        // A closure body is a separate callable region. Its calls and branch
+        // predicates do not execute merely because the enclosing function
+        // constructs the closure, so they cannot satisfy the enclosing
+        // origin's direct-call/CFG checks.
+    }
+
+    fn visit_item_fn(&mut self, _f: &'ast syn::ItemFn) {
+        // Local function items likewise define a separate callable region.
+    }
+
     fn visit_expr_call(&mut self, e: &'ast ExprCall) {
         if let Expr::Path(p) = &*e.func {
             if let Some(seg) = p.path.segments.last() {
@@ -720,6 +731,18 @@ mod tests {
         );
         assert!(facts.names.plain.is_empty(), "{:?}", facts.names.plain);
         assert!(facts.exprs.is_empty(), "{:?}", facts.exprs);
+    }
+
+    #[test]
+    fn nested_callable_bodies_do_not_satisfy_outer_origin() {
+        let facts = facts_of(
+            "fn f() { direct(); let callback = || { hidden_closure_call(); if x == 1 {} }; fn local() { hidden_local_call(); } }",
+        );
+        assert_eq!(facts.exprs.len(), 1, "{:?}", facts.exprs);
+        assert_eq!(facts.exprs[0].name, "direct");
+        assert!(!facts.names.plain.contains("hidden_closure_call"));
+        assert!(!facts.names.plain.contains("hidden_local_call"));
+        assert_eq!(facts.conds.eq, 0);
     }
 
     /// Path-qualified calls record just the trailing segment (B-04).

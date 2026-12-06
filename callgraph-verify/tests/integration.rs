@@ -140,6 +140,35 @@ mod tests {
     }
 
     #[test]
+    fn body_diff_preserves_repeated_binary_call_site_counts() {
+        let base = 0x0040_1000u64;
+        let target = base + 0x20;
+        let mut code = vec![0x90; 0x40];
+        code[0] = 0xe8;
+        code[1..5].copy_from_slice(&((target as i64 - (base as i64 + 5)) as i32).to_le_bytes());
+        code[5] = 0xe8;
+        code[6..10].copy_from_slice(&((target as i64 - (base as i64 + 10)) as i32).to_le_bytes());
+        code[10] = 0xc3;
+        code[0x20] = 0xc3;
+        let pe = pe_with_code(&code);
+        let corpus = [target].into_iter().collect();
+        let diff = diff_body_calls(
+            &pe,
+            &[base],
+            &corpus,
+            &[("callee".to_string(), vec![target])],
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        )
+        .expect("diff repeated direct calls");
+        assert_eq!(diff.direct_call_counts.get(&target), Some(&2));
+        // Edge matching remains target-based; multiplicity is surfaced for
+        // the macro's separate advisory, not treated as a hard mismatch.
+        assert!(diff.hallucinated.is_empty());
+        assert!(diff.missing.is_empty());
+    }
+
+    #[test]
     fn test_analyze_leaf_function() {
         let pe = load_test_pe();
         let addrs = find_function_addresses(&pe);
@@ -2575,8 +2604,8 @@ mod tests {
         );
     }
 
-    /// An explicit origin span stops call/CFG analysis before adjacent data
-    /// that decodes as a conditional branch and another CALL.
+    /// An explicit origin span accepts a complete routine and excludes bytes
+    /// after its terminal RET.
     #[test]
     fn test_explicit_span_stops_at_the_attested_code_boundary() {
         let base = 0x0040_1000u64;
@@ -2584,35 +2613,36 @@ mod tests {
         let adjacent = base + 0x50;
         let mut code = vec![0x90; 0x80];
 
-        // The attested five-byte code range contains only CALL first.
+        // The attested six-byte code range contains CALL first and RET.
         code[0] = 0xe8;
         let rel = (first as i64 - (base as i64 + 5)) as i32;
         code[1..5].copy_from_slice(&rel.to_le_bytes());
+        code[5] = 0xc3;
 
         // Adjacent bytes are known data at the origin boundary; decoding them
         // as code would discover another branch and CALL.
-        code[5..7].copy_from_slice(&[0x75, 0x03]); // JNE base + 10
-        code[7..10].copy_from_slice(&[0x90, 0x90, 0x90]);
-        code[10] = 0xe8;
-        let rel = (adjacent as i64 - (base as i64 + 15)) as i32;
-        code[11..15].copy_from_slice(&rel.to_le_bytes());
-        code[15] = 0xc3;
+        code[6..8].copy_from_slice(&[0x75, 0x03]); // JNE base + 11
+        code[8..11].copy_from_slice(&[0x90, 0x90, 0x90]);
+        code[11] = 0xe8;
+        let rel = (adjacent as i64 - (base as i64 + 16)) as i32;
+        code[12..16].copy_from_slice(&rel.to_le_bytes());
+        code[16] = 0xc3;
         code[0x40] = 0xc3;
         code[0x50] = 0xc3;
         let pe = pe_with_code(&code);
 
-        let unbounded = analyze(&pe, base).expect("analyze including adjacent bytes");
+        let unbounded = analyze(&pe, base).expect("analyze the terminal-RET routine");
         assert_eq!(unbounded.direct_calls.get(&first), Some(&1));
-        assert_eq!(unbounded.direct_calls.get(&adjacent), Some(&1));
-        assert_eq!(cfg_fingerprint(&pe, base).unwrap().conditionals, 1);
+        assert!(!unbounded.direct_calls.contains_key(&adjacent));
+        assert_eq!(cfg_fingerprint(&pe, base).unwrap().conditionals, 0);
 
-        let bounded = analyze_with_origins_and_span(&pe, base, &BTreeSet::new(), 5)
-            .expect("analyze the five attested code bytes");
+        let bounded = analyze_with_origins_and_span(&pe, base, &BTreeSet::new(), 6)
+            .expect("analyze the six attested code bytes, including RET");
         assert_eq!(bounded.direct_calls.get(&first), Some(&1));
         assert!(!bounded.direct_calls.contains_key(&adjacent));
-        assert!(bounded.instruction_ips.iter().all(|ip| *ip < base + 5));
+        assert!(bounded.instruction_ips.iter().all(|ip| *ip < base + 6));
         assert_eq!(
-            cfg_fingerprint_with_span(&pe, base, Some(5))
+            cfg_fingerprint_with_span(&pe, base, Some(6))
                 .unwrap()
                 .conditionals,
             0
@@ -2626,7 +2656,7 @@ mod tests {
             &BTreeSet::new(),
             &BTreeSet::new(),
             &BTreeSet::new(),
-            Some(5),
+            Some(6),
         )
         .expect("diff calls within the attested span");
         assert!(diff.missing.is_empty(), "missing: {:?}", diff.missing);
@@ -2635,5 +2665,15 @@ mod tests {
             "hallucinated: {:?}",
             diff.hallucinated
         );
+    }
+
+    #[test]
+    fn explicit_span_rejects_reachable_fallthrough_at_boundary() {
+        let code = [0x90, 0x90, 0xc3];
+        let pe = pe_with_code(&code);
+        let base = 0x0040_1000;
+        let err = analyze_with_origins_and_span(&pe, base, &BTreeSet::new(), 2)
+            .expect_err("two-byte span clips a reachable path before RET");
+        assert!(err.contains("reachable fallthrough"), "{err}");
     }
 }
