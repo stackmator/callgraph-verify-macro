@@ -522,7 +522,7 @@ impl Pe {
             // contribute to the accept-set or E006 falsely rejects every
             // obj2 function. Over-approximation only widens acceptance.
             if sec.name == ".text" || !sec.is_executable() {
-                for i in 0..blob.len().saturating_sub(4) {
+                for i in 0..blob.len() {
                     // `JMP short rel8` (0xEB): the scan used to index rel32
                     // branches only, so a function reached solely via short
                     // jump (e.g. an LE entry at `0x9dbe2`, reached only by `EB F0`
@@ -530,6 +530,20 @@ impl Pe {
                     // Over-approximate like the rest: a stray 0xEB only
                     // widens the set.
                     if blob[i] == 0xEB && i + 2 <= blob.len() {
+                        let rel = blob[i + 1] as i8 as i64;
+                        let t = (sec_va + i as u64 + 2).wrapping_add(rel as u64);
+                        if (lo..hi).contains(&t) {
+                            out.insert(t as u32);
+                        }
+                    }
+                    // Short conditional branches (`70..7F`) and the LOOP /
+                    // JCXZ family (`E0..E3`) also carry signed rel8 targets.
+                    // Omitting these rejected real LE entries reached only
+                    // by a short Jcc, such as FALL.EXE's `JL 0x158d00` at
+                    // `0x158d39`.
+                    if ((0x70..=0x7F).contains(&blob[i]) || (0xE0..=0xE3).contains(&blob[i]))
+                        && i + 2 <= blob.len()
+                    {
                         let rel = blob[i + 1] as i8 as i64;
                         let t = (sec_va + i as u64 + 2).wrapping_add(rel as u64);
                         if (lo..hi).contains(&t) {

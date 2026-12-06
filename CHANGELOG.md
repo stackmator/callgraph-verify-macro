@@ -20,6 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Include short conditional (`Jcc rel8`) and LOOP/JCXZ-family targets in the
+  `ORIGIN-UNREFERENCED` reference scan. This prevents false rejection of valid
+  function or block entries reached only by those branches.
 - Stop reachable-code decoding after a direct call to a verified `POP reg; RET`
   thunk. The thunk consumes the call continuation as data, so bytes there are
   inline payload rather than fall-through instructions. Apply the same boundary

@@ -1151,6 +1151,42 @@ mod tests {
         );
     }
 
+    /// Short conditional targets must be visible to ORIGIN-UNREFERENCED.
+    /// FALL.EXE has a real `JL short 0x158d00` at `0x158d39`.
+    #[test]
+    fn test_referenced_addrs_indexes_short_conditional_branch() {
+        // offset 0: JL short +6 -> target = entry+8 ; 7C 06
+        // offsets 2..7: NOP padding                 ; 6x 90
+        // offset 8: RET (branch target)              ; C3
+        let code = [
+            0x7C, 0x06, // JL short entry+8
+            0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0xC3,
+        ];
+        let pe = pe_with_code(&code);
+        let entry = pe.image_base + 0x1000;
+        let refs = pe.referenced_addrs();
+        assert!(
+            refs.contains(&((entry + 8) as u32)),
+            "short conditional target entry+8 must be indexed. refs = {refs:?}"
+        );
+    }
+
+    #[test]
+    fn test_referenced_addrs_indexes_loop_short_branch() {
+        // LOOP +6 -> target = entry+8 ; E2 06
+        let code = [
+            0xE2, 0x06, // LOOP short entry+8
+            0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0xC3,
+        ];
+        let pe = pe_with_code(&code);
+        let entry = pe.image_base + 0x1000;
+        let refs = pe.referenced_addrs();
+        assert!(
+            refs.contains(&((entry + 8) as u32)),
+            "LOOP rel8 target entry+8 must be indexed. refs = {refs:?}"
+        );
+    }
+
     /// MZ reference accounting must start from reachable instruction
     /// boundaries. Linear decoding from module offset zero can consume a real
     /// branch opcode as another path's immediate and miss its destination.
