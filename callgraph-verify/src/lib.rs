@@ -41,6 +41,8 @@ pub struct Spec {
     /// (stack-slot) indirect call. A faithful body spells them as direct
     /// calls; acceptance-only (never a MISSING requirement).
     indirect_targets: Vec<u64>,
+    /// Addresses selected by the Watcom LE `PUSH r/m; RET` transfer form.
+    ret_targets: Vec<u64>,
     iat: Vec<u64>,
 }
 
@@ -281,6 +283,11 @@ impl Spec {
         self.indirect_targets = t.to_vec();
         self
     }
+    /// Declared targets reached through a memory PUSH followed by RET.
+    pub fn ret_targets(mut self, t: &[u64]) -> Spec {
+        self.ret_targets = t.to_vec();
+        self
+    }
     pub fn iat(mut self, t: &[u64]) -> Spec {
         self.iat = t.to_vec();
         self
@@ -337,18 +344,32 @@ impl Spec {
                     .to_string(),
             );
         }
+        for t in &self.ret_targets {
+            if !pe.is_executable_section_va(*t) {
+                v.push(format!(
+                    "RET-dispatch target {t:#010x} is not in an executable section"
+                ));
+            }
+        }
+        if !self.ret_targets.is_empty() && cg.ret_dispatches == 0 {
+            v.push(
+                "ret_targets declared, but the binary has no memory PUSH, register MOV sequence, and RET"
+                    .to_string(),
+            );
+        }
         present_check("IAT import", &self.iat, &cg.iat_calls, &mut v);
 
         if v.is_empty() {
             Ok(())
         } else {
             Err(format!(
-                "{:#010x}: {} violation(s) vs pure-byte ground truth:\n  {}\n  (indirect calls: {}, indirect jumps: {})",
+                "{:#010x}: {} violation(s) vs pure-byte ground truth:\n  {}\n  (indirect calls: {}, indirect jumps: {}, RET dispatches: {})",
                 self.addr,
                 v.len(),
                 v.join("\n  "),
                 cg.indirect_calls,
                 cg.indirect_jumps,
+                cg.ret_dispatches,
             ))
         }
     }

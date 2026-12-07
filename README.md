@@ -110,12 +110,19 @@ Pin field offsets, globals, vtables, vcall slots, IAT slots:
     globals = [0x00b12340, 0x00b12350],      // global addresses
     vtables = [0x00a7e38c],                  // vtable VAs
     vcall_slots = [0x14],                    // virtual call slot indices (byte offset = slot*4)
+    ret_targets = [0x0070b900],              // target selected by PUSH [table+index]; RET
     iat = [0x00c00000],                      // IAT slot addresses
     span = [0x22],                           // explicit code byte span from this VA
     unreferenced                            // waive ORIGIN-UNREFERENCED for boot anchors / gaps
 )]
 pub unsafe fn SomeFn(...) { ... }
 ```
+
+`ret_targets` is for Watcom LE table dispatch lowered as `PUSH r/m`, register
+MOV transfers, then `RET`. The disassembler requires that instruction shape,
+and each declared target must
+be executable. As with `indirect_targets`, values only widen HALLUCINATED
+acceptance; they never become MISSING-call requirements.
 
 Use `span = [N]` only when disassembly establishes that a function ends before
 adjacent data or another routine. It bounds call, operand, argument-shape, CFG,

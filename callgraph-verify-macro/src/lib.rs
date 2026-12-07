@@ -61,6 +61,7 @@ struct Args {
     /// Addresses this fn reaches only through a register/memory indirect call
     /// (stack-slot callback). A faithful body spells them as direct calls.
     indirect_targets: Vec<u64>,
+    ret_targets: Vec<u64>,
     iat: Vec<u64>,
     /// Waiver for the ORIGIN-UNREFERENCED check: this origin address is real but
     /// the binary never CALLs/JMPs to it nor stores it as a pointer (e.g. the
@@ -116,6 +117,7 @@ impl Parse for Args {
             vtables: Vec::new(),
             vcall_slots: Vec::new(),
             indirect_targets: Vec::new(),
+            ret_targets: Vec::new(),
             iat: Vec::new(),
             unreferenced: false,
         };
@@ -138,7 +140,7 @@ impl Parse for Args {
                         let msg = format!(
                             "[CG-VERIFY-E002 UNKNOWN-ATTR-FLAG] unknown flag `{other}` in \
                              #[origin(...)] — only `unreferenced` is supported as a bare flag. \
-                             Maybe you meant one of: body_from, span, fields, globals, vtables, vcall_slots, indirect_targets, iat"
+                             Maybe you meant one of: body_from, span, fields, globals, vtables, vcall_slots, indirect_targets, ret_targets, iat"
                         );
                         return Err(syn::Error::new(key.span(), msg));
                     }
@@ -170,12 +172,13 @@ impl Parse for Args {
                 "vtables" => a.vtables = vals,
                 "vcall_slots" => a.vcall_slots = vals,
                 "indirect_targets" => a.indirect_targets = vals,
+                "ret_targets" => a.ret_targets = vals,
                 "iat" => a.iat = vals,
                 other => {
                     let msg = format!(
                         "[CG-VERIFY-E001 UNKNOWN-ATTR-KEY] unknown key `{other}` in \
                          #[origin(...)] — supported keys: body_from, span, fields, globals, vtables, \
-                         vcall_slots, indirect_targets, iat (each takes \
+                         vcall_slots, indirect_targets, ret_targets, iat (each takes \
                          `= [0xNN, ...]`). Bare flag: unreferenced"
                     );
                     return Err(syn::Error::new(key.span(), msg));
@@ -895,6 +898,7 @@ fn verify_impl(attr: TokenStream, item: TokenStream) -> TokenStream {
         .vtables(&args.vtables)
         .vcall_slots(&args.vcall_slots)
         .indirect_targets(&args.indirect_targets)
+        .ret_targets(&args.ret_targets)
         .iat(&args.iat);
     if let Err(msg) = spec.check(&pe) {
         errors.push(
@@ -1037,8 +1041,12 @@ fn verify_impl(attr: TokenStream, item: TokenStream) -> TokenStream {
             let (vt_va, slot) = vtm.get(&args.addr).copied().unwrap_or((0, 0));
             note(&vtable_only_dispatch_msg(args.addr, vt_va, slot));
         }
-        let indirect_targets: std::collections::BTreeSet<u64> =
-            args.indirect_targets.iter().copied().collect();
+        let indirect_targets: std::collections::BTreeSet<u64> = args
+            .indirect_targets
+            .iter()
+            .chain(args.ret_targets.iter())
+            .copied()
+            .collect();
         match diff_body_calls_ext_with_span(
             &pe,
             &[args.addr],

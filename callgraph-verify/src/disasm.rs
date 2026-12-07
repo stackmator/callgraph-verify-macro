@@ -59,6 +59,26 @@ fn arg_reg(pe: &Pe, n: u8) -> Register {
     }
 }
 
+fn has_memory_push_ret_dispatch(block: &[Instruction]) -> bool {
+    if !block
+        .last()
+        .is_some_and(|last| last.flow_control() == FlowControl::Return)
+    {
+        return false;
+    }
+    for prior in block.iter().rev().skip(1) {
+        if prior.mnemonic() == Mnemonic::Mov
+            && prior.op0_kind() == OpKind::Register
+            && prior.op1_kind() == OpKind::Register
+            && prior.op0_register() != Register::ESP
+        {
+            continue;
+        }
+        return prior.mnemonic() == Mnemonic::Push && prior.op0_kind() == OpKind::Memory;
+    }
+    false
+}
+
 /// The recovered "kind" of a single call argument, harvested from the instruction that set it
 /// up (a register load or a `PUSH`). Coarse on purpose — only the distinctions a faithful port
 /// must preserve, and only those a short local scan can recover without false positives.
@@ -124,6 +144,9 @@ pub struct CallGraph {
     pub unconditional_branch_targets: BTreeSet<u64>,
     pub indirect_calls: u32,
     pub indirect_jumps: u32,
+    /// Count of a memory `PUSH`, register-to-register MOV transfers, then
+    /// `RET`, the Watcom LE return-dispatch form used for table entries.
+    pub ret_dispatches: u32,
     /// vtable slot displacements seen in `CALL/JMP [reg+0xNN]`.
     pub vcall_slots: BTreeSet<u64>,
     /// IAT import slot addresses seen in `CALL [0x00a28xxx]`.
@@ -921,7 +944,13 @@ fn analyze_uncached(
                     }
                     break;
                 }
-                FlowControl::Return | FlowControl::Exception => break,
+                FlowControl::Return => {
+                    if has_memory_push_ret_dispatch(&block_buf) {
+                        cg.ret_dispatches += 1;
+                    }
+                    break;
+                }
+                FlowControl::Exception => break,
                 // Most `int n` instructions are returning DOS/DPMI API calls,
                 // so keep decoding at next_ip(). DOS INT 21h/AH=4Ch terminates
                 // the process, though; following that fallthrough would merge
@@ -948,6 +977,44 @@ fn analyze_uncached(
         }
     }
     Ok(cg)
+}
+
+#[cfg(test)]
+mod ret_dispatch_tests {
+    use super::*;
+
+    fn decode(bytes: &[u8]) -> Vec<Instruction> {
+        let mut decoder = Decoder::with_ip(32, bytes, 0x1000, DecoderOptions::NONE);
+        let mut result = Vec::new();
+        while decoder.can_decode() {
+            let instruction = decoder.decode();
+            assert!(!instruction.is_invalid());
+            result.push(instruction);
+        }
+        result
+    }
+
+    #[test]
+    fn recognizes_memory_push_then_register_moves_then_ret() {
+        let block = decode(&[
+            0xff, 0x34, 0x85, 0x40, 0xaf, 0x00, 0x00, // push [eax*4+0xaf40]
+            0x8b, 0xc2, // mov eax,edx
+            0x8b, 0xd3, // mov edx,ebx
+            0x8b, 0xd9, // mov ebx,ecx
+            0xc3, // ret
+        ]);
+        assert!(has_memory_push_ret_dispatch(&block));
+    }
+
+    #[test]
+    fn rejects_stack_adjustment_between_push_and_ret() {
+        let block = decode(&[
+            0xff, 0x34, 0x85, 0x40, 0xaf, 0x00, 0x00, // push [eax*4+0xaf40]
+            0x83, 0xc4, 0x04, // add esp,4
+            0xc3, // ret
+        ]);
+        assert!(!has_memory_push_ret_dispatch(&block));
+    }
 }
 
 /// Resolve a one-instruction JMP label just outside the walked origin when it

@@ -33,6 +33,7 @@ struct FnStats {
     total_tail_calls: u64,
     total_indirect_calls: u64,
     total_indirect_jumps: u64,
+    total_ret_dispatches: u64,
     with_calls: u32,
     leaf: u32, // functions with no outgoing calls at all
 }
@@ -178,11 +179,12 @@ fn main() {
             let entries = enumerate_functions(&pe, max);
             for (va, extent, cg) in &entries {
                 println!(
-                    "{va:#010x}  extent={extent:>5}  calls={:>3}  tails={:>2}  indir_calls={:>2}  indir_jumps={:>2}",
+                    "{va:#010x}  extent={extent:>5}  calls={:>3}  tails={:>2}  indir_calls={:>2}  indir_jumps={:>2}  ret_dispatches={:>2}",
                     cg.direct_calls.len(),
                     cg.tail_calls.len(),
                     cg.indirect_calls,
                     cg.indirect_jumps,
+                    cg.ret_dispatches,
                 );
             }
             println!("(total: {} functions)", entries.len());
@@ -303,6 +305,10 @@ fn main() {
             }
             println!("  indirect calls (reg/mem dispatch): {}", cg.indirect_calls);
             println!("  indirect jumps (jump tables):      {}", cg.indirect_jumps);
+            println!(
+                "  RET table dispatches (PUSH r/m; RET): {}",
+                cg.ret_dispatches
+            );
             print_set("vcall slots (CALL [reg+0xNN])", &cg.vcall_slots, true);
             print_set("IAT imports (CALL [abs])", &cg.iat_calls, false);
             print_set("struct field offsets ([reg+0xNN])", &cg.field_offsets, true);
@@ -383,10 +389,21 @@ fn summarise(entries: &[(u64, u64, callgraph_verify::CallGraph)]) -> FnStats {
         s.total_tail_calls += cg.tail_calls.len() as u64;
         s.total_indirect_calls += cg.indirect_calls as u64;
         s.total_indirect_jumps += cg.indirect_jumps as u64;
-        if !cg.direct_calls.is_empty() || !cg.tail_calls.is_empty() || cg.indirect_calls > 0 {
+        s.total_ret_dispatches += cg.ret_dispatches as u64;
+        if !cg.direct_calls.is_empty()
+            || !cg.tail_calls.is_empty()
+            || cg.indirect_calls > 0
+            || cg.indirect_jumps > 0
+            || cg.ret_dispatches > 0
+        {
             s.with_calls += 1;
         }
-        if cg.direct_calls.is_empty() && cg.tail_calls.is_empty() && cg.indirect_calls == 0 {
+        if cg.direct_calls.is_empty()
+            && cg.tail_calls.is_empty()
+            && cg.indirect_calls == 0
+            && cg.indirect_jumps == 0
+            && cg.ret_dispatches == 0
+        {
             s.leaf += 1;
         }
     }
@@ -405,6 +422,7 @@ fn print_summary(exe: &str, s: &FnStats) {
     println!("  total tail calls:    {}", s.total_tail_calls);
     println!("  total indirect calls: {}", s.total_indirect_calls);
     println!("  total indirect jumps: {}", s.total_indirect_jumps);
+    println!("  total RET table dispatches: {}", s.total_ret_dispatches);
     println!(
         "  with any outgoing call: {} ({:.1}%)",
         s.with_calls,
@@ -483,8 +501,8 @@ fn print_json(pe: &Pe, entries: &[(u64, u64, callgraph_verify::CallGraph)]) {
         println!(
             "    {{\"entry\": \"{va:#x}\", \"extent\": {extent}, \
              \"direct_calls\": {targets:?}, \"tail_calls\": {tails:?}, \
-             \"indirect_calls\": {}, \"indirect_jumps\": {}}}{comma}",
-            cg.indirect_calls, cg.indirect_jumps,
+             \"indirect_calls\": {}, \"indirect_jumps\": {}, \"ret_dispatches\": {}}}{comma}",
+            cg.indirect_calls, cg.indirect_jumps, cg.ret_dispatches,
         );
     }
     println!("  ]");
