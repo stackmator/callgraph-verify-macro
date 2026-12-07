@@ -700,7 +700,12 @@ fn analyze_uncached(
                 // INT 21h/AH=4Ch, or an out-of-span branch) exits the block
                 // before this point. Reaching `hi` by sequential decode
                 // means the evidence-backed span clipped live code.
-                if span.is_some() && ip == hi {
+                // A span may end exactly at another corpus-known origin.
+                // In that case the boundary is an intentional handoff to a
+                // separately modeled entry/continuation, not evidence that
+                // this origin's reachable body was clipped. The caller's
+                // call/branch checks still validate the transfer itself.
+                if span.is_some() && ip == hi && !known_origins.contains(&hi) {
                     return Err(format!(
                         "reachable fallthrough at {ip:#010x} reaches explicit function-span end"
                     ));
