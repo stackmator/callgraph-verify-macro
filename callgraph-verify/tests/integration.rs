@@ -2676,4 +2676,18 @@ mod tests {
             .expect_err("two-byte span clips a reachable path before RET");
         assert!(err.contains("reachable fallthrough"), "{err}");
     }
+
+    #[test]
+    fn explicit_span_accepts_fallthrough_at_known_origin_boundary() {
+        let code = [0x90, 0xc3];
+        let pe = pe_with_code(&code);
+        let base = 0x0040_1000;
+        let continuation = base + 1;
+        let origins = [continuation].into_iter().collect();
+        let bounded = analyze_with_origins_and_span(&pe, base, &origins, 1)
+            .expect("known origin at span end is an explicit continuation boundary");
+        assert_eq!(bounded.entry, base);
+        assert_eq!(bounded.max_end, continuation);
+        assert_eq!(bounded.instruction_ips, [base].into_iter().collect());
+    }
 }
