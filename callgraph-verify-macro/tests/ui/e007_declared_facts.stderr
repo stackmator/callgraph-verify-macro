@@ -1,6 +1,6 @@
 error:   [CG-VERIFY-E007 DECLARED-FACTS] 0x00401000: 1 violation(s) vs pure-byte ground truth:
          HALLUCINATED  declared field offset 0x4 — binary never references it
-         (indirect calls: 0, indirect jumps: 0)
+         (indirect calls: 0, indirect jumps: 0, RET dispatches: 0)
   --> tests/ui/e007_declared_facts.rs:12:5
    |
 12 | pub fn f() {}
