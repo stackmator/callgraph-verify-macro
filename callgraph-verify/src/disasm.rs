@@ -1050,7 +1050,7 @@ fn analyze_uncached(
                                     }
                                 }
                             }
-                            read_table_entries(pe, table, lo, hi, translate_le, &mut cases);
+                            read_table_entries(pe, table, lo, hi, translate_le, None, &mut cases);
                         }
                     }
                     for c in &cases {
@@ -1222,9 +1222,11 @@ pub fn tail_referenced(pe: &Pe, cg: &CallGraph) -> BTreeSet<u64> {
     out
 }
 
-/// Follow an MSVC-style `switch` jump table: `JMP dword ptr [idx*4 + TABLE_VA]`.
-/// `TABLE_VA` (the operand displacement, an in-image .rdata address) holds an
-/// array of u32 case addresses. We read entries until one falls outside the
+/// Follow a switch jump table: `JMP dword ptr [idx*4 + TABLE_VA]`.
+/// For PE, `TABLE_VA` (the operand displacement, an in-image .rdata address)
+/// holds an array of u32 case addresses. A DOS4GW LE `CS:` operand instead
+/// uses an offset from the containing code object's base, and its entries are
+/// offsets from that same base. We read entries until one falls outside the
 /// function `[lo, hi)` span -- switch cases always point back into the function,
 /// so that's a reliable terminator. Recovers the case bodies (and their `CALL`s)
 /// that a plain recursive descent, unable to follow an indirect jump, would miss.
@@ -1234,9 +1236,8 @@ pub fn tail_referenced(pe: &Pe, cg: &CallGraph) -> BTreeSet<u64> {
 /// (e.g. an LE binary at `0x602c0`: `jmp dword ptr cs:[eax+0x502D8]`). Only set it
 /// when the block already looks like a switch (see `is_switch_dispatch`):
 /// without that evidence a vtable tail-jump would read arbitrary words as
-/// "cases". On LE binaries the table entries are pre-fixup bytes, so the
-/// read yields no in-range targets and the fallthrough arm below carries
-/// the recovery instead.
+/// "cases". LE CS-relative tables use the first executable section's VA as
+/// the loaded code-object base; non-CS LE tables keep absolute-fixup handling.
 pub(crate) fn follow_jump_table(
     instr: &Instruction,
     pe: &Pe,
@@ -1251,13 +1252,22 @@ pub(crate) fn follow_jump_table(
             continue;
         }
         let mut disp = instr.memory_displacement64();
+        let cs_relative_base = if pe.is_le() && instr.memory_segment() == Register::CS {
+            pe.section_of(instr.ip())
+                .map(|section| u64::from(section.virtual_address))
+        } else {
+            None
+        };
+        if let Some(base) = cs_relative_base {
+            disp = base.saturating_add(disp);
+        }
         // LE stores the table base pre-fixup (e.g. `jmp [ecx*4+0x549A9]`);
         // translate it to the runtime VA before the section check and the
         // page-map read. A LE absolute operand is always a link-time value, so
         // a fixup-site displacement is translated whenever its post image is a
         // valid section VA (a `0` terminator/offset is excluded). PE has no
         // fixup tables, so `fixup_post_image` is None and this is a no-op.
-        if translate_le && disp != 0 {
+        if cs_relative_base.is_none() && translate_le && disp != 0 {
             if let Some(post) = pe.fixup_post_image(disp) {
                 if pe.section_of(post).is_some() {
                     disp = post;
@@ -1270,7 +1280,7 @@ pub(crate) fn follow_jump_table(
         if pe.section_of(disp).is_none() {
             return;
         }
-        read_table_entries(pe, disp, lo, hi, translate_le, work);
+        read_table_entries(pe, disp, lo, hi, translate_le, cs_relative_base, work);
         return;
     }
 }
@@ -1284,6 +1294,7 @@ fn read_table_entries(
     lo: u64,
     hi: u64,
     translate_le: bool,
+    relative_base: Option<u64>,
     work: &mut Vec<u64>,
 ) {
     let mut k = 0u64;
@@ -1302,8 +1313,8 @@ fn read_table_entries(
         // its runtime VA *only* when the raw value is out of the function
         // span and the post image is inside it. In-span entries (PE, or
         // already-post values) pass through unchanged.
-        let mut target = raw;
-        if translate_le && !(lo..hi).contains(&target) {
+        let mut target = relative_base.map_or(raw, |base| base.saturating_add(raw));
+        if relative_base.is_none() && translate_le && !(lo..hi).contains(&target) {
             if let Some(post) = pe.fixup_post_image(raw) {
                 if (lo..hi).contains(&post) {
                     target = post;
