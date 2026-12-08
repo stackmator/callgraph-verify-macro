@@ -178,6 +178,57 @@ pub struct CallGraph {
 }
 
 impl CallGraph {
+    /// Merge a separately decoded, verifier-declared interior block into this
+    /// function's evidence. The entry address remains the primary origin.
+    pub(crate) fn merge_block(&mut self, other: CallGraph) {
+        let mut seen_call_ips: BTreeSet<u64> = self.call_sites.iter().map(|site| site.ip).collect();
+        let mut merged_sites = Vec::new();
+        let mut merged_counts = BTreeMap::new();
+        for site in &other.call_sites {
+            if seen_call_ips.insert(site.ip) {
+                *merged_counts.entry(site.target).or_insert(0u32) += 1;
+                merged_sites.push(site.clone());
+            }
+        }
+        for (target, count) in other.direct_calls {
+            let recorded = other
+                .call_sites
+                .iter()
+                .filter(|site| site.target == target)
+                .count() as u32;
+            let unrecorded = count.saturating_sub(recorded);
+            *merged_counts.entry(target).or_insert(0) += unrecorded;
+        }
+        for (target, count) in merged_counts {
+            *self.direct_calls.entry(target).or_insert(0) += count;
+        }
+        self.instruction_ips.extend(other.instruction_ips);
+        self.call_continuations.extend(other.call_continuations);
+        self.indirect_call_continuations
+            .extend(other.indirect_call_continuations);
+        self.call_sites.extend(merged_sites);
+        self.tail_calls.extend(other.tail_calls);
+        self.direct_branch_targets
+            .extend(other.direct_branch_targets);
+        self.unconditional_branch_targets
+            .extend(other.unconditional_branch_targets);
+        self.indirect_calls += other.indirect_calls;
+        self.indirect_jumps += other.indirect_jumps;
+        self.ret_dispatches += other.ret_dispatches;
+        self.vcall_slots.extend(other.vcall_slots);
+        self.iat_calls.extend(other.iat_calls);
+        self.field_offsets.extend(other.field_offsets);
+        self.globals.extend(other.globals);
+        self.imm_addrs.extend(other.imm_addrs);
+        self.signed_branches += other.signed_branches;
+        self.unsigned_branches += other.unsigned_branches;
+        self.equality_branches += other.equality_branches;
+        self.max_end = self.max_end.max(other.max_end);
+        self.decode_errors += other.decode_errors;
+        self.decode_error_samples.extend(other.decode_error_samples);
+        self.decode_error_samples.truncate(8);
+    }
+
     pub fn call_targets(&self) -> BTreeSet<u64> {
         self.direct_calls.keys().copied().collect()
     }
@@ -632,6 +683,72 @@ pub fn analyze_opt_with_origins_and_span(
     }
     entries.insert(key, Arc::new(result.clone()));
     result
+}
+
+/// Analyze an origin's declared contiguous span together with explicitly
+/// reachable interior block entries with exact byte spans. Each block is
+/// decoded independently and merged into the origin's call/operand evidence
+/// without widening the primary span across unrelated instructions.
+pub fn analyze_opt_with_origins_and_blocks(
+    pe: &Pe,
+    entry: u64,
+    translate_le: bool,
+    known_origins: &BTreeSet<u64>,
+    span: Option<u64>,
+    blocks: &[(u64, u64)],
+) -> Result<CallGraph, String> {
+    let mut combined =
+        analyze_opt_with_origins_and_span(pe, entry, translate_le, known_origins, span)?;
+    if blocks.is_empty() {
+        return Ok(combined);
+    }
+
+    let reachable =
+        analyze_opt_with_origins_and_span(pe, entry, translate_le, known_origins, None)?;
+    let mut seen = BTreeSet::new();
+    for &(block, block_span) in blocks {
+        if block_span == 0 || block_span > MAX_FN_SPAN {
+            return Err(format!(
+                "invalid interior block span {block_span:#x} at {block:#010x}"
+            ));
+        }
+        if !seen.insert(block) {
+            return Err(format!("duplicate declared interior block {block:#010x}"));
+        }
+        if !reachable.instruction_ips.contains(&block) {
+            return Err(format!(
+                "declared interior block {block:#010x} is not reachable from origin {entry:#010x}"
+            ));
+        }
+        if combined.instruction_ips.contains(&block) {
+            return Err(format!(
+                "declared interior block {block:#010x} is already covered by origin {entry:#010x}'s primary span"
+            ));
+        }
+        let block_graph = analyze_opt_with_origins_and_span(
+            pe,
+            block,
+            translate_le,
+            known_origins,
+            Some(block_span),
+        )?;
+        if !block_graph.instruction_ips.contains(&block) {
+            return Err(format!(
+                "declared interior block {block:#010x} does not decode as an instruction"
+            ));
+        }
+        if block_graph
+            .instruction_ips
+            .iter()
+            .any(|ip| combined.instruction_ips.contains(ip))
+        {
+            return Err(format!(
+                "declared interior block {block:#010x} overlaps instructions already covered by origin {entry:#010x}"
+            ));
+        }
+        combined.merge_block(block_graph);
+    }
+    Ok(combined)
 }
 
 fn analyze_uncached(

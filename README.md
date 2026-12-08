@@ -130,6 +130,21 @@ and polarity analysis to `[origin, origin + N)`; an instruction crossing the
 declared end is rejected. The span is part of the origin evidence, not a way to
 hide diagnostics.
 
+For a separated, reachable interior block, declare its entry and exact byte
+length together:
+
+```rust
+#[origin(0x00a77eb, span = [0x28d], blocks = [0x00a7fe6], block_spans = [0x5d])]
+```
+
+`blocks` and `block_spans` must have the same number of entries. Each block
+must decode at its declared address and be reachable from the origin's
+unbounded control-flow walk. The verifier analyzes each bounded block
+independently and merges its calls, operands, and CFG facts without including
+the bytes between the primary span and the block. Overlapping instructions are
+rejected. Use this only when disassembly proves the block belongs to the same
+function; it does not waive call or operand checks.
+
 Two real entry addresses that begin the same instruction body can share one
 authored Rust implementation. Put `body_from = [0xFIRST]` on the second free
 function's origin. The macro copies the first body's source at expansion time

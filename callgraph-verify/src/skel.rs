@@ -364,6 +364,39 @@ pub fn cfg_fingerprint_with_span(
     result
 }
 
+/// Merge the CFG fingerprints of an origin's bounded entry span and its
+/// declared reachable interior blocks. Blocks remain separate roots so the
+/// analysis does not sweep unrelated machine code between them.
+pub fn cfg_fingerprint_with_blocks(
+    pe: &Pe,
+    entry: u64,
+    span: Option<u64>,
+    blocks: &[(u64, u64)],
+) -> Result<CfgFingerprint, String> {
+    if blocks.is_empty() {
+        return cfg_fingerprint_with_span(pe, entry, span);
+    }
+    let empty_origins = BTreeSet::new();
+    crate::disasm::analyze_opt_with_origins_and_blocks(
+        pe,
+        entry,
+        true,
+        &empty_origins,
+        span,
+        blocks,
+    )?;
+
+    let mut merged = cfg_fingerprint_with_span(pe, entry, span)?;
+    for &(block, block_span) in blocks {
+        let next = cfg_fingerprint_with_span(pe, block, Some(block_span))?;
+        merged.loops += next.loops;
+        merged.switch_cases += next.switch_cases;
+        merged.conditionals += next.conditionals;
+        merged.returns += next.returns;
+    }
+    Ok(merged)
+}
+
 fn cfg_fingerprint_uncached(
     pe: &Pe,
     entry: u64,

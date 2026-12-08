@@ -19,12 +19,14 @@ pub mod pe;
 pub mod skel;
 
 pub use disasm::{
-    analyze, analyze_opt, analyze_opt_with_origins, analyze_opt_with_origins_and_span,
-    analyze_with_origins, analyze_with_origins_and_span, reg_params, resolve_thunk,
-    tail_referenced, ArgKind, CallGraph, CallSite,
+    analyze, analyze_opt, analyze_opt_with_origins, analyze_opt_with_origins_and_blocks,
+    analyze_opt_with_origins_and_span, analyze_with_origins, analyze_with_origins_and_span,
+    reg_params, resolve_thunk, tail_referenced, ArgKind, CallGraph, CallSite,
 };
 pub use pe::{FixupStatus, Pe};
-pub use skel::{cfg_fingerprint, cfg_fingerprint_with_span, CfgFingerprint};
+pub use skel::{
+    cfg_fingerprint, cfg_fingerprint_with_blocks, cfg_fingerprint_with_span, CfgFingerprint,
+};
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -561,6 +563,32 @@ pub fn diff_body_calls_ext_with_span(
     indirect_targets: &BTreeSet<u64>,
     span: Option<u64>,
 ) -> Result<CorpusDiff, String> {
+    diff_body_calls_ext_with_blocks(
+        pe,
+        own_addrs,
+        corpus,
+        rust_idents,
+        vtable_methods,
+        miss_satisfied,
+        indirect_targets,
+        span,
+        &[],
+    )
+}
+
+/// Like [`diff_body_calls_ext_with_span`], with additional reachable interior
+/// blocks analyzed as part of the same origin without widening its primary span.
+pub fn diff_body_calls_ext_with_blocks(
+    pe: &Pe,
+    own_addrs: &[u64],
+    corpus: &BTreeSet<u64>,
+    rust_idents: &[(String, Vec<u64>)],
+    vtable_methods: &BTreeSet<u64>,
+    miss_satisfied: &BTreeSet<u64>,
+    indirect_targets: &BTreeSet<u64>,
+    span: Option<u64>,
+    blocks: &[(u64, u64)],
+) -> Result<CorpusDiff, String> {
     let primary = *own_addrs.first().ok_or("no origin address")?;
     let mut bin_calls = BTreeSet::new();
     // Direct CALL targets only (no tail jumps): feeds the self-recursion
@@ -570,7 +598,7 @@ pub fn diff_body_calls_ext_with_span(
     let mut bin_direct = BTreeSet::new();
     let mut direct_call_counts = BTreeMap::new();
     let mut direct_call_sites = Vec::new();
-    let mut linear_call_order_safe = own_addrs.len() == 1;
+    let mut linear_call_order_safe = own_addrs.len() == 1 && blocks.is_empty();
     let mut bin_tail = BTreeSet::new();
     let mut wide_extras = BTreeSet::new();
     let mut footprint = BTreeSet::new();
@@ -597,8 +625,23 @@ pub fn diff_body_calls_ext_with_span(
     };
     for &a in own_addrs {
         let local_span = if a == primary { span } else { None };
-        let cg_d = analyze_opt_with_origins_and_span(pe, a, false, analysis_origins, local_span)?;
-        let cg_w = analyze_opt_with_origins_and_span(pe, a, true, analysis_origins, local_span)?;
+        let local_blocks = if a == primary { blocks } else { &[] };
+        let cg_d = analyze_opt_with_origins_and_blocks(
+            pe,
+            a,
+            false,
+            analysis_origins,
+            local_span,
+            local_blocks,
+        )?;
+        let cg_w = analyze_opt_with_origins_and_blocks(
+            pe,
+            a,
+            true,
+            analysis_origins,
+            local_span,
+            local_blocks,
+        )?;
         for (&target, &count) in &cg_d.direct_calls {
             *direct_call_counts.entry(target).or_insert(0) += count;
         }

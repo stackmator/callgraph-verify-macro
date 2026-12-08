@@ -38,8 +38,9 @@ use syn::parse::{Parse, ParseStream};
 use syn::{parse_macro_input, Expr, ExprArray, Ident, Lit, LitInt, Token};
 
 use callgraph_verify::{
-    analyze_opt_with_origins_and_span, cfg_fingerprint_with_span, diff_body_calls_ext_with_span,
-    reg_params, tail_referenced, ArgKind, FixupStatus, Pe, Spec,
+    analyze_opt_with_origins_and_blocks, analyze_opt_with_origins_and_span,
+    cfg_fingerprint_with_blocks, diff_body_calls_ext_with_blocks, reg_params, tail_referenced,
+    ArgKind, FixupStatus, Pe, Spec,
 };
 
 mod body;
@@ -54,6 +55,10 @@ struct Args {
     body_from: Option<u64>,
     /// Exact code-byte span from this origin, for entries adjacent to data.
     span: Option<u64>,
+    /// Reachable interior block entries modeled as part of this origin.
+    blocks: Vec<u64>,
+    /// Evidence-backed byte spans paired with `blocks`.
+    block_spans: Vec<u64>,
     fields: Vec<u64>,
     globals: Vec<u64>,
     vtables: Vec<u64>,
@@ -112,6 +117,8 @@ impl Parse for Args {
             addr,
             body_from: None,
             span: None,
+            blocks: Vec::new(),
+            block_spans: Vec::new(),
             fields: Vec::new(),
             globals: Vec::new(),
             vtables: Vec::new(),
@@ -140,7 +147,7 @@ impl Parse for Args {
                         let msg = format!(
                             "[CG-VERIFY-E002 UNKNOWN-ATTR-FLAG] unknown flag `{other}` in \
                              #[origin(...)] — only `unreferenced` is supported as a bare flag. \
-                             Maybe you meant one of: body_from, span, fields, globals, vtables, vcall_slots, indirect_targets, ret_targets, iat"
+                             Maybe you meant one of: body_from, span, blocks, block_spans, fields, globals, vtables, vcall_slots, indirect_targets, ret_targets, iat"
                         );
                         return Err(syn::Error::new(key.span(), msg));
                     }
@@ -167,6 +174,8 @@ impl Parse for Args {
                     }
                     a.span = Some(vals[0]);
                 }
+                "blocks" => a.blocks = vals,
+                "block_spans" => a.block_spans = vals,
                 "fields" => a.fields = vals,
                 "globals" => a.globals = vals,
                 "vtables" => a.vtables = vals,
@@ -177,13 +186,25 @@ impl Parse for Args {
                 other => {
                     let msg = format!(
                         "[CG-VERIFY-E001 UNKNOWN-ATTR-KEY] unknown key `{other}` in \
-                         #[origin(...)] — supported keys: body_from, span, fields, globals, vtables, \
+                         #[origin(...)] — supported keys: body_from, span, blocks, block_spans, fields, globals, vtables, \
                          vcall_slots, indirect_targets, ret_targets, iat (each takes \
                          `= [0xNN, ...]`). Bare flag: unreferenced"
                     );
                     return Err(syn::Error::new(key.span(), msg));
                 }
             }
+        }
+        if a.blocks.len() != a.block_spans.len() {
+            return Err(syn::Error::new(
+                input.span(),
+                "blocks and block_spans must have the same number of entries",
+            ));
+        }
+        if a.block_spans.iter().any(|&n| n == 0 || n > 0x10000) {
+            return Err(syn::Error::new(
+                input.span(),
+                "each block_spans entry must be a byte length in 1..=0x10000",
+            ));
         }
         Ok(a)
     }
@@ -584,6 +605,7 @@ fn arg_shape_check(
     map: &corpus::Corpus,
     known_origins: &std::collections::BTreeSet<u64>,
     span: Option<u64>,
+    blocks: &[(u64, u64)],
     call_exprs: &[body::CallExpr],
     errors: &mut Vec<error::RichError>,
 ) {
@@ -592,7 +614,8 @@ fn arg_shape_check(
     // them.
     const SKIP_TARGETS: &[u64] = &[0x0040_1f00, 0x0040_1f20];
 
-    let Ok(cg) = analyze_opt_with_origins_and_span(pe, addr, true, known_origins, span) else {
+    let Ok(cg) = analyze_opt_with_origins_and_blocks(pe, addr, true, known_origins, span, blocks)
+    else {
         return;
     };
     for ce in call_exprs {
@@ -674,6 +697,12 @@ fn arg_shape_check(
 
 fn verify_impl(attr: TokenStream, item: TokenStream) -> TokenStream {
     let args = parse_macro_input!(attr as Args);
+    let block_ranges: Vec<(u64, u64)> = args
+        .blocks
+        .iter()
+        .copied()
+        .zip(args.block_spans.iter().copied())
+        .collect();
     let mut item2 = proc_macro2::TokenStream::from(item);
 
     if verification_required() {
@@ -1047,7 +1076,7 @@ fn verify_impl(attr: TokenStream, item: TokenStream) -> TokenStream {
             .chain(args.ret_targets.iter())
             .copied()
             .collect();
-        match diff_body_calls_ext_with_span(
+        match diff_body_calls_ext_with_blocks(
             &pe,
             &[args.addr],
             &map.corpus,
@@ -1056,6 +1085,7 @@ fn verify_impl(attr: TokenStream, item: TokenStream) -> TokenStream {
             &miss_satisfied,
             &indirect_targets,
             args.span,
+            &block_ranges,
         ) {
             Ok(d) => {
                 if let Some((binary_order, rust_order)) = straight_line_call_order_mismatch(
@@ -1231,6 +1261,7 @@ fn verify_impl(attr: TokenStream, item: TokenStream) -> TokenStream {
             &map,
             &known_origins,
             args.span,
+            &block_ranges,
             &facts.exprs,
             &mut errors,
         );
@@ -1248,7 +1279,14 @@ fn verify_impl(attr: TokenStream, item: TokenStream) -> TokenStream {
     // (`0x10`, `0xff`) is indistinguishable from counts / masks / enum
     // values, so an offset check belongs in an explicit `fields = [..]`
     // declaration.
-    match analyze_opt_with_origins_and_span(&pe, args.addr, true, &known_origins, args.span) {
+    match analyze_opt_with_origins_and_blocks(
+        &pe,
+        args.addr,
+        true,
+        &known_origins,
+        args.span,
+        &block_ranges,
+    ) {
         Ok(cg) => {
             let mut referenced: std::collections::BTreeSet<u64> = std::collections::BTreeSet::new();
             // A decoded direct CALL itself pushes its fall-through address
@@ -1338,7 +1376,7 @@ fn verify_impl(attr: TokenStream, item: TokenStream) -> TokenStream {
     // not map 1:1 to source, so only gross structural divergences are
     // flagged. There used to be a `STRICT_CFG=1` opt-in flag — same
     // story as the others, removed.
-    match cfg_fingerprint_with_span(&pe, args.addr, args.span) {
+    match cfg_fingerprint_with_blocks(&pe, args.addr, args.span, &block_ranges) {
         Ok(fp) => {
             let r = body::cfg_keyword_counts(block_ts.clone());
             // Thresholds chosen to suppress the dominant noise: a SINGLE back-edge is usually

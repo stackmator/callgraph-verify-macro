@@ -9,7 +9,7 @@
 # iced-x86 dependency never touches the rebuild's i686 target binary.
 [package]
 name = "callgraph-verify-macro"
-version = "0.1.18"
+version = "0.1.19"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -24,7 +24,7 @@ categories = ["development-tools"]
 proc-macro = true
 
 [dependencies]
-callgraph-verify = { version = "0.1.16", path = "../callgraph-verify" }
+callgraph-verify = { version = "0.1.17", path = "../callgraph-verify" }
 syn = { version = "2", features = ["full", "visit"] }
 quote = "1"
 proc-macro2 = "1"
