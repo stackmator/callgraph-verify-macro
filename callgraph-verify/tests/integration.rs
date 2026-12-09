@@ -2690,4 +2690,26 @@ mod tests {
         assert_eq!(bounded.max_end, continuation);
         assert_eq!(bounded.instruction_ips, [base].into_iter().collect());
     }
+
+    #[test]
+    fn explicit_span_accepts_fallthrough_at_declared_reachable_block_boundary() {
+        let pe = pe_with_code(&[0x90, 0xc3]);
+        let base = 0x0040_1000;
+        let continuation = base + 1;
+        let bounded = callgraph_verify::analyze_opt_with_origins_and_blocks(
+            &pe,
+            base,
+            false,
+            &BTreeSet::new(),
+            Some(1),
+            &[(continuation, 1)],
+        )
+        .expect("declared reachable block exactly at span end is a valid handoff");
+        assert_eq!(bounded.entry, base);
+        assert_eq!(
+            bounded.instruction_ips,
+            [base, continuation].into_iter().collect()
+        );
+        assert_eq!(bounded.max_end, continuation + 1);
+    }
 }

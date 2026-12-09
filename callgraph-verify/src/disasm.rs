@@ -25,7 +25,7 @@ use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, OpKi
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, OnceLock};
 
-type AnalyzeCacheKey = (u64, u64, bool, Vec<u64>, Option<u64>);
+type AnalyzeCacheKey = (u64, u64, bool, Vec<u64>, Option<u64>, Vec<u64>);
 type AnalyzeCache = Mutex<HashMap<AnalyzeCacheKey, Arc<Result<CallGraph, String>>>>;
 
 /// Upper bound on how far past the entry we follow control flow. Real-world
@@ -668,6 +668,24 @@ pub fn analyze_opt_with_origins_and_span(
     known_origins: &BTreeSet<u64>,
     span: Option<u64>,
 ) -> Result<CallGraph, String> {
+    analyze_opt_with_origins_and_span_handoffs(
+        pe,
+        entry,
+        translate_le,
+        known_origins,
+        span,
+        &BTreeSet::new(),
+    )
+}
+
+fn analyze_opt_with_origins_and_span_handoffs(
+    pe: &Pe,
+    entry: u64,
+    translate_le: bool,
+    known_origins: &BTreeSet<u64>,
+    span: Option<u64>,
+    allowed_span_handoffs: &BTreeSet<u64>,
+) -> Result<CallGraph, String> {
     if span.is_some_and(|n| n == 0 || n > MAX_FN_SPAN) {
         return Err(format!(
             "invalid explicit function span {span:?}; expected 1..={MAX_FN_SPAN:#x} bytes"
@@ -681,7 +699,15 @@ pub fn analyze_opt_with_origins_and_span(
     static CACHE: OnceLock<AnalyzeCache> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let origins_key: Vec<u64> = known_origins.iter().copied().collect();
-    let key = (pe.id(), entry, translate_le, origins_key, span);
+    let handoffs_key: Vec<u64> = allowed_span_handoffs.iter().copied().collect();
+    let key = (
+        pe.id(),
+        entry,
+        translate_le,
+        origins_key,
+        span,
+        handoffs_key,
+    );
     if let Some(cached) = cache
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -691,7 +717,14 @@ pub fn analyze_opt_with_origins_and_span(
         return (*cached).clone();
     }
 
-    let result = analyze_uncached(pe, entry, translate_le, known_origins, span);
+    let result = analyze_uncached(
+        pe,
+        entry,
+        translate_le,
+        known_origins,
+        span,
+        allowed_span_handoffs,
+    );
     let mut entries = cache.lock().unwrap_or_else(|e| e.into_inner());
     // This is a process-local build cache, not a general purpose disassembly
     // database. Bound it for long-lived library users that analyze many
@@ -715,8 +748,15 @@ pub fn analyze_opt_with_origins_and_blocks(
     span: Option<u64>,
     blocks: &[(u64, u64)],
 ) -> Result<CallGraph, String> {
-    let mut combined =
-        analyze_opt_with_origins_and_span(pe, entry, translate_le, known_origins, span)?;
+    let declared_block_starts: BTreeSet<u64> = blocks.iter().map(|(addr, _)| *addr).collect();
+    let mut combined = analyze_opt_with_origins_and_span_handoffs(
+        pe,
+        entry,
+        translate_le,
+        known_origins,
+        span,
+        &declared_block_starts,
+    )?;
     if blocks.is_empty() {
         return Ok(combined);
     }
@@ -775,6 +815,7 @@ fn analyze_uncached(
     translate_le: bool,
     known_origins: &BTreeSet<u64>,
     span: Option<u64>,
+    allowed_span_handoffs: &BTreeSet<u64>,
 ) -> Result<CallGraph, String> {
     if !pe.is_executable_va(entry) {
         return Err(format!(
@@ -840,7 +881,11 @@ fn analyze_uncached(
                 // separately modeled entry/continuation, not evidence that
                 // this origin's reachable body was clipped. The caller's
                 // call/branch checks still validate the transfer itself.
-                if span.is_some() && ip == hi && !known_origins.contains(&hi) {
+                if span.is_some()
+                    && ip == hi
+                    && !known_origins.contains(&hi)
+                    && !allowed_span_handoffs.contains(&hi)
+                {
                     return Err(format!(
                         "reachable fallthrough at {ip:#010x} reaches explicit function-span end"
                     ));
