@@ -451,9 +451,10 @@ impl Pe {
                             | iced_x86::FlowControl::UnconditionalBranch
                             | iced_x86::FlowControl::ConditionalBranch
                     ) {
-                        let target = ins.near_branch_target();
-                        if (lo..hi).contains(&target) {
-                            out.insert(target as u32);
+                        if let Some(target) = crate::disasm::direct_branch_target(self, &ins) {
+                            if (lo..hi).contains(&target) {
+                                out.insert(target as u32);
+                            }
                         }
                     }
                 }

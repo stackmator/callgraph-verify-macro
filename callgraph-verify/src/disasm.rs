@@ -456,10 +456,7 @@ pub fn resolve_thunk(pe: &Pe, addr: u64) -> Option<u64> {
     }
     let instr = dec.decode();
     if instr.flow_control() == FlowControl::UnconditionalBranch {
-        let t = instr.near_branch_target();
-        if t != 0 {
-            return Some(t);
-        }
+        return direct_branch_target(pe, &instr);
     }
     None
 }
@@ -524,7 +521,7 @@ pub fn reg_params(pe: &Pe, addr: u64) -> (bool, bool) {
         // arguments correctly. Later calls retain the caller-saved rule below.
         if n == 0
             && matches!(instr.flow_control(), FlowControl::Call)
-            && instr.near_branch_target() != instr.next_ip()
+            && direct_call_target(pe, &instr).is_some_and(|target| target != instr.next_ip())
         {
             if !ecx_written {
                 ecx_param = true;
@@ -581,6 +578,9 @@ pub fn direct_call_target(pe: &Pe, instr: &Instruction) -> Option<u64> {
     if instr.flow_control() != FlowControl::Call {
         return None;
     }
+    if matches!(instr.op0_kind(), OpKind::FarBranch16 | OpKind::FarBranch32) {
+        return mz_far_branch_target(pe, instr);
+    }
     let target = instr.near_branch_target();
     if target == instr.next_ip() {
         pe.fixup_rel32_target(instr.ip() + 1)
@@ -589,6 +589,24 @@ pub fn direct_call_target(pe: &Pe, instr: &Instruction) -> Option<u64> {
     } else {
         None
     }
+}
+
+/// Return the module-relative destination of a direct branch that can be
+/// represented in this flat image model. MZ16 far transfers to selector zero
+/// are link-time same-CS targets; other selectors are external segmented
+/// transfers and must not collapse to the zero returned by `near_branch_target`.
+pub fn direct_branch_target(pe: &Pe, instr: &Instruction) -> Option<u64> {
+    if matches!(instr.op0_kind(), OpKind::FarBranch16 | OpKind::FarBranch32) {
+        return mz_far_branch_target(pe, instr);
+    }
+    Some(instr.near_branch_target())
+}
+
+fn mz_far_branch_target(pe: &Pe, instr: &Instruction) -> Option<u64> {
+    if !pe.is_mz() || instr.op0_kind() != OpKind::FarBranch16 {
+        return None;
+    }
+    (instr.far_branch_selector() == 0).then_some(instr.far_branch16() as u64)
 }
 
 /// A call to a `POP reg; RET` thunk consumes its own CALL continuation as
@@ -871,13 +889,11 @@ fn analyze_uncached(
                     // (operand sits at ip+1 for `E8 rel32`).
                     let dest = direct_call_target(pe, &instr);
                     if let Some(target) = dest {
-                        if target != 0 {
-                            *cg.direct_calls.entry(target).or_insert(0) += 1;
-                            let prior = &block_buf[..block_buf.len() - 1]; // exclude the CALL itself
-                            let mut cs = recover_call_site(pe, prior, target);
-                            cs.ip = ip;
-                            cg.call_sites.push(cs);
-                        }
+                        *cg.direct_calls.entry(target).or_insert(0) += 1;
+                        let prior = &block_buf[..block_buf.len() - 1]; // exclude the CALL itself
+                        let mut cs = recover_call_site(pe, prior, target);
+                        cs.ip = ip;
+                        cg.call_sites.push(cs);
                     }
                     block_buf.clear(); // args after a call start fresh
                     if dest.is_some_and(|target| is_call_pop_return_thunk(pe, target)) {
@@ -908,7 +924,9 @@ fn analyze_uncached(
                         }
                         _ => {}
                     }
-                    let t = instr.near_branch_target();
+                    let Some(t) = direct_branch_target(pe, &instr) else {
+                        break;
+                    };
                     cg.direct_branch_targets.insert(t);
                     if (lo..hi).contains(&t) {
                         branch_seed.entry(t).or_insert_with(|| block_buf.clone());
@@ -936,7 +954,9 @@ fn analyze_uncached(
                     // post-call) or by an explicit boundary.
                 }
                 FlowControl::UnconditionalBranch => {
-                    let t = instr.near_branch_target();
+                    let Some(t) = direct_branch_target(pe, &instr) else {
+                        break;
+                    };
                     cg.direct_branch_targets.insert(t);
                     cg.unconditional_branch_targets.insert(t);
                     if t != entry && !seen.contains(&t) && known_origins.contains(&t) {
