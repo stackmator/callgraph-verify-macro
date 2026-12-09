@@ -284,6 +284,12 @@ fn main() {
                 println!("  call-site argument shapes:");
                 for cs in &cg.call_sites {
                     let mut parts: Vec<String> = Vec::new();
+                    if let Some(a) = cs.eax {
+                        parts.push(format!("eax={a:?}"));
+                    }
+                    if let Some(a) = cs.ebx {
+                        parts.push(format!("ebx={a:?}"));
+                    }
                     if let Some(a) = cs.ecx {
                         parts.push(format!(
                             "{}={a:?}",
@@ -295,6 +301,12 @@ fn main() {
                             "{}={a:?}",
                             if pe.bitness() == 16 { "dx" } else { "edx" }
                         ));
+                    }
+                    if let Some(a) = cs.esi {
+                        parts.push(format!("esi={a:?}"));
+                    }
+                    if let Some(a) = cs.edi {
+                        parts.push(format!("edi={a:?}"));
                     }
                     for (i, a) in cs.stack.iter().enumerate() {
                         parts.push(format!("s{i}={a:?}"));
