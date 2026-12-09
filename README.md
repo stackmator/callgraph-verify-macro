@@ -112,6 +112,7 @@ Pin field offsets, globals, vtables, vcall slots, IAT slots:
     vcall_slots = [0x14],                    // virtual call slot indices (byte offset = slot*4)
     ret_targets = [0x0070b900],              // target selected by PUSH [table+index]; RET
     iat = [0x00c00000],                      // IAT slot addresses
+    arg_registers = ["eax", "edx"],          // custom register inputs in callee parameter order
     span = [0x22],                           // explicit code byte span from this VA
     unreferenced                            // waive ORIGIN-UNREFERENCED for boot anchors / gaps
 )]
@@ -144,6 +145,23 @@ independently and merges its calls, operands, and CFG facts without including
 the bytes between the primary span and the block. Overlapping instructions are
 rejected. Use this only when disassembly proves the block belongs to the same
 function; it does not waive call or operand checks.
+
+To keep a large block body in a separate Rust function, annotate that function
+with `origin_block` and repeat its exact owner, address, and byte span:
+
+```rust
+use callgraph_verify_macro::origin_block;
+
+#[origin_block(owner = 0x00a77eb, addr = 0x00a7fe6, span = 0x5d)]
+fn scene_graph_block(...) { ... }
+```
+
+The owner must be a real `#[origin]` in `REBUILD_ROOT`, and the `(addr, span)`
+pair must match one of its `blocks` / `block_spans` declarations. The block is
+not added to the unique-origin corpus. The owner analysis proves that the
+declared block is reachable; the block attribute independently runs the usual
+origin checks on its bounded body. An undeclared, unreachable, or mismatched
+block fails with E024.
 
 Two real entry addresses that begin the same instruction body can share one
 authored Rust implementation. Put `body_from = [0xFIRST]` on the second free

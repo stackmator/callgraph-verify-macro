@@ -247,6 +247,25 @@ fn setup_testdata(manifest_dir: &Path) -> (PathBuf, PathBuf) {
     (pe_path, corpus_dir)
 }
 
+fn setup_origin_block_testdata(manifest_dir: &Path) -> (PathBuf, PathBuf) {
+    let testdata = manifest_dir.join("tests").join("testdata");
+    std::fs::create_dir_all(&testdata).expect("create tests/testdata");
+    let pe_path = testdata.join("origin_block_pe.bin");
+    let mut pe = build_synthetic_pe();
+    pe[0x200..0x206].copy_from_slice(&[0x74, 0x03, 0xeb, 0x01, 0x90, 0xc3]);
+    std::fs::write(&pe_path, pe).expect("write origin_block_pe.bin");
+    let corpus = testdata.join("origin_block_corpus");
+    std::fs::create_dir_all(&corpus).expect("create origin_block corpus");
+    std::fs::write(
+        corpus.join("owner.rs"),
+        "use callgraph_verify_macro::origin;\n\
+         #[origin(0x401000, unreferenced, span = [4], blocks = [0x401005], block_spans = [1])]\n\
+         pub fn owner() {}\n",
+    )
+    .expect("write origin_block owner corpus");
+    (pe_path, corpus)
+}
+
 /// Write a small non-PE file at `tests/testdata/not_a_pe.bin` so the
 /// E004 fixture can point TARGET_EXE at it. The file exists (so the macro's
 /// "exists but corrupt" branch fires) but isn't a valid PE image.
@@ -345,5 +364,14 @@ fn ui() {
                 t.compile_fail(fixture);
             }
         }
+    }
+
+    let (block_pe, block_corpus) = setup_origin_block_testdata(&manifest_dir);
+    std::env::set_var("TARGET_EXE", block_pe.to_str().unwrap());
+    std::env::set_var("REBUILD_ROOT", block_corpus.to_str().unwrap());
+    {
+        let t = trybuild::TestCases::new();
+        t.pass("tests/ui/origin_block_pass.rs");
+        t.compile_fail("tests/ui/origin_block_wrong_span.rs");
     }
 }

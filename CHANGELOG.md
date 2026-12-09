@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.20] - 2026-12-07
+
+### Added
+
+- Add `#[origin_block(owner = ..., addr = ..., span = ...)]` for separately
+  checked reachable interior blocks declared by an existing origin.
+- Add stable E024 `ORIGIN-BLOCK-OWNER` diagnostics for invalid block ownership,
+  range declarations, or reachability.
+- Exclude declared interior branch blocks from the informational unported-call
+  inventory while preserving real direct CALL edges.
+- Add explicit `arg_registers` metadata for callees with evidence-backed custom
+  x86 register input order; call-site checks retain that order.
+
 ## [0.1.19] - 2026-12-07
 
 ### Added
@@ -507,11 +520,11 @@ Initial crates.io release.
 [0.1.0]: https://github.com/stackmator/callgraph-verify-macro/releases/tag/v0.1.0
 ## How to resolve a `call $+5` (rel32=0) target
 
-FALL.EXE has many call sites encoded as `e8 00 00 00 00` whose true target is supplied by an LE `08` self-relative fixup. `--skeleton` still prints the on-disk next-ip only. `--asm` now adds the runtime destination beside such a call while preserving the raw bytes. Dump the full resolved map with the `dump_rel32` example:
+Some LE executables encode calls as `e8 00 00 00 00` and supply the true target through an LE `08` self-relative fixup. `--skeleton` prints the on-disk next-ip only. `--asm` adds the resolved runtime destination beside such a call while preserving the raw bytes. Dump the full resolved map with the `dump_rel32` example:
 
 ```
-cargo run -q -p callgraph-verify --example dump_rel32 -- <FALL.EXE> > rel32.txt
+cargo run -q -p callgraph-verify --example dump_rel32 -- <target.exe> > rel32.txt
 rg "^0x4f2bb " rel32.txt      # output: <operand_va> <target_va>
 ```
 
-`fixup_rel32_pairs()` yields `(loc, target)` with `loc` = the operand address = call instruction address + 1. Check this map before wiring any "call-next" TODO; several such sites resolve to real obj2 functions.
+`fixup_rel32_pairs()` yields `(loc, target)` with `loc` = the operand address = call instruction address + 1. Check this map before wiring any "call-next" TODO; some sites resolve to real in-image functions.

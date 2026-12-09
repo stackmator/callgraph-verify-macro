@@ -15,7 +15,7 @@ use syn::{
     Signature, TraitItem, TraitItemFn,
 };
 
-use crate::{expand, parse_origin_attr, VtableTable};
+use crate::{expand, parse_origin_attr, OriginAttr, OriginBlockAttr, VtableTable};
 
 pub struct Corpus {
     /// Free / associated fns (no `self` receiver), keyed by name.
@@ -30,6 +30,12 @@ pub struct Corpus {
     /// Source bodies for originated free functions, used only by the explicit
     /// `body_from` shared-entry mechanism.
     pub bodies_by_addr: HashMap<u64, String>,
+    /// Full origin metadata needed to validate separately annotated interior
+    /// blocks against their real owning function and declared byte span.
+    pub origin_facts_by_addr: HashMap<u64, OriginAttr>,
+    /// Source bodies for declared interior blocks, keyed by their real owner.
+    /// Owner call/operand/CFG checks fold in only the exact declared ranges.
+    pub origin_blocks_by_owner: HashMap<u64, Vec<(u64, u64, String)>>,
     pub corpus: BTreeSet<u64>,
     /// `(engine vtable VA, slot count)` for every `vtable_table!` the rebuild declares.
     /// Lets the verifier read those engine vtables from the PE and recognize which call
@@ -77,6 +83,8 @@ fn build(root: &str) -> Corpus {
         addr2name: HashMap::new(),
         addr_owners: HashMap::new(),
         bodies_by_addr: HashMap::new(),
+        origin_facts_by_addr: HashMap::new(),
+        origin_blocks_by_owner: HashMap::new(),
         corpus: BTreeSet::new(),
         declared_vtables: Vec::new(),
         macro_defs: HashMap::new(),
@@ -190,7 +198,45 @@ fn scan_fn(f: &ItemFn, disp_path: &str, c: &mut Corpus) {
     let is_method = is_method_sig(&f.sig);
     use quote::ToTokens;
     let body = f.block.to_token_stream().to_string();
+    scan_origin_block_attrs(&f.attrs, &body, c);
     scan_attrs_and_record(&f.attrs, &name, is_method, disp_path, Some(body), c);
+}
+
+/// Record explicit `origin_block` bodies without adding them to the unique
+/// origin/name corpus. Accept the direct attribute and the cfg_attr wrapper
+/// used by optional executable-specific gates.
+fn scan_origin_block_attrs(attrs: &[Attribute], body: &str, c: &mut Corpus) {
+    use syn::parse::Parser;
+    let parser = syn::punctuated::Punctuated::<Meta, syn::Token![,]>::parse_terminated;
+    for attr in attrs {
+        let Meta::List(list) = &attr.meta else {
+            continue;
+        };
+        if path_is(attr.path(), "origin_block") {
+            if let Ok(block) = syn::parse2::<OriginBlockAttr>(list.tokens.clone()) {
+                c.origin_blocks_by_owner
+                    .entry(block.owner)
+                    .or_default()
+                    .push((block.addr, block.span, body.to_string()));
+            }
+        } else if path_is(attr.path(), "cfg_attr") {
+            if let Ok(nested) = parser.parse2(list.tokens.clone()) {
+                for meta in nested.iter().skip(1) {
+                    let Meta::List(block) = meta else {
+                        continue;
+                    };
+                    if path_is(&block.path, "origin_block") {
+                        if let Ok(block) = syn::parse2::<OriginBlockAttr>(block.tokens.clone()) {
+                            c.origin_blocks_by_owner
+                                .entry(block.owner)
+                                .or_default()
+                                .push((block.addr, block.span, body.to_string()));
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Harvest an `impl`-block method's origin annotation.
@@ -278,6 +324,7 @@ fn record_origin_tokens(
 ) {
     if let Ok(o) = parse_origin_attr(tokens) {
         addrs.push(o.addr);
+        c.origin_facts_by_addr.insert(o.addr, o.clone());
         if o.body_from.is_some() {
             return;
         }
@@ -371,6 +418,8 @@ mod tests {
             addr2name: std::collections::HashMap::new(),
             addr_owners: std::collections::HashMap::new(),
             bodies_by_addr: std::collections::HashMap::new(),
+            origin_facts_by_addr: std::collections::HashMap::new(),
+            origin_blocks_by_owner: std::collections::HashMap::new(),
             corpus: std::collections::BTreeSet::new(),
             declared_vtables: Vec::new(),
             macro_defs: std::collections::HashMap::new(),

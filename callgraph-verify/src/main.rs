@@ -79,11 +79,10 @@ fn enumerate_functions(pe: &Pe, max: u32) -> Vec<(u64, u64, callgraph_verify::Ca
         }
     }
 
-    // Pass 2: reachability into non-executable objects. FALLE.EXE's obj2
-    // (0xC0000+) is the main game code but is flagged read/write and mixes
-    // data with code, so it cannot be swept linearly. Follow direct-call /
-    // tail targets that land in a non-executable section and expand from
-    // those real entries.
+    // Pass 2: reachability into non-executable objects. Some LE loaders mark
+    // code-bearing objects read/write and mix data with code, so they cannot
+    // be swept linearly. Follow direct-call/tail targets that land in a
+    // non-executable section and expand from those real entries.
     while let Some(va) = queue.pop_front() {
         if seen.contains(&va) {
             continue;

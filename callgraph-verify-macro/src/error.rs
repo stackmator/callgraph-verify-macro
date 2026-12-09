@@ -79,6 +79,8 @@ pub enum Code {
     BodySourceUnavailable,
     /// Strict verification is enabled but a required input is unset. E023.
     VerificationRequired,
+    /// An interior block is not an exact reachable range owned by an origin. E024.
+    OriginBlockOwner,
 }
 
 impl Code {
@@ -107,6 +109,7 @@ impl Code {
             Code::Polarity => "E021",
             Code::BodySourceUnavailable => "E022",
             Code::VerificationRequired => "E023",
+            Code::OriginBlockOwner => "E024",
         }
     }
 
@@ -135,6 +138,7 @@ impl Code {
             Code::Polarity => "POLARITY",
             Code::BodySourceUnavailable => "BODY-SOURCE-UNAVAILABLE",
             Code::VerificationRequired => "VERIFICATION-REQUIRED",
+            Code::OriginBlockOwner => "ORIGIN-BLOCK-OWNER",
         }
     }
 
@@ -266,6 +270,7 @@ mod tests {
         assert_eq!(Code::DupAddr.number(), "E009");
         assert_eq!(Code::HallucinatedAddr.number(), "E015");
         assert_eq!(Code::CorpusGap.number(), "E008");
+        assert_eq!(Code::OriginBlockOwner.number(), "E024");
     }
 
     #[test]
@@ -307,6 +312,7 @@ mod tests {
             ("E021", "POLARITY", Polarity),
             ("E022", "BODY-SOURCE-UNAVAILABLE", BodySourceUnavailable),
             ("E023", "VERIFICATION-REQUIRED", VerificationRequired),
+            ("E024", "ORIGIN-BLOCK-OWNER", OriginBlockOwner),
         ];
         for (number, label, code) in cases {
             assert_eq!(code.number(), *number, "number drift for {:?}", code);

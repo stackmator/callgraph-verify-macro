@@ -807,7 +807,10 @@ pub fn diff_body_calls_ext_with_blocks(
         // is an internal/shared code edge, not evidence of a missing callee.
         // Direct CALLs remain in the inventory even when their target is in
         // another body's instruction set: they are genuine call boundaries.
-        if !is_known_origin_body_ip(pe, primary, *target, corpus)
+        // A declared interior block is also local to this origin. It is
+        // verified separately and must not be reported as an unported callee.
+        if !blocks.iter().any(|(entry, _)| entry == target)
+            && !is_known_origin_body_ip(pe, primary, *target, corpus)
             && !disasm::is_epilogue_block(pe, *target)
         {
             unported.insert(*target);

@@ -1,0 +1,7 @@
+error: [CG-VERIFY-E024 ORIGIN-BLOCK-OWNER] block 0x00401005 span 0x2 is not declared by owner 0x00401000
+  --> tests/ui/origin_block_wrong_span.rs:12:1
+   |
+12 | #[origin_block(owner = 0x401000, addr = 0x401005, span = 2)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: this error originates in the attribute macro `origin_block` (in Nightly builds, run with -Z macro-backtrace for more info)

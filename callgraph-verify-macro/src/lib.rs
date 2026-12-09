@@ -68,6 +68,8 @@ struct Args {
     indirect_targets: Vec<u64>,
     ret_targets: Vec<u64>,
     iat: Vec<u64>,
+    /// Explicit register order for callees using a nonstandard x86 register ABI.
+    arg_registers: Vec<String>,
     /// Waiver for the ORIGIN-UNREFERENCED check: this origin address is real but
     /// the binary never CALLs/JMPs to it nor stores it as a pointer (e.g. the
     /// boot anchor reached only via the OBSE hook, or a Ghidra-undetected stub).
@@ -84,6 +86,16 @@ struct Args {
 pub(crate) struct OriginAttr {
     pub addr: u64,
     pub body_from: Option<u64>,
+    pub span: Option<u64>,
+    pub blocks: Vec<(u64, u64)>,
+    pub arg_registers: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct OriginBlockAttr {
+    pub owner: u64,
+    pub addr: u64,
+    pub span: u64,
 }
 
 /// Parse the inner tokens of `#[origin(…)]`.
@@ -94,7 +106,56 @@ pub(crate) fn parse_origin_attr(tokens: proc_macro2::TokenStream) -> syn::Result
     Ok(OriginAttr {
         addr: args.addr,
         body_from: args.body_from,
+        span: args.span,
+        blocks: args.blocks.into_iter().zip(args.block_spans).collect(),
+        arg_registers: args.arg_registers,
     })
+}
+
+impl Parse for OriginBlockAttr {
+    fn parse(input: ParseStream) -> syn::Result<Self> {
+        let mut owner = None;
+        let mut addr = None;
+        let mut span = None;
+        while !input.is_empty() {
+            let key: Ident = input.parse()?;
+            input.parse::<Token![=]>()?;
+            let value = input.parse::<LitInt>()?.base10_parse::<u64>()?;
+            let field = match key.to_string().as_str() {
+                "owner" => &mut owner,
+                "addr" => &mut addr,
+                "span" => &mut span,
+                other => {
+                    return Err(syn::Error::new(
+                        key.span(),
+                        format!("unknown origin_block field `{other}`; expected owner, addr, span"),
+                    ));
+                }
+            };
+            if field.replace(value).is_some() {
+                return Err(syn::Error::new(key.span(), "duplicate origin_block field"));
+            }
+            if input.is_empty() {
+                break;
+            }
+            input.parse::<Token![,]>()?;
+        }
+        let span =
+            span.ok_or_else(|| syn::Error::new(input.span(), "origin_block requires span"))?;
+        if span == 0 || span > 0x10000 {
+            return Err(syn::Error::new(
+                input.span(),
+                "origin_block span must be in 1..=0x10000",
+            ));
+        }
+        Ok(Self {
+            owner: owner
+                .ok_or_else(|| syn::Error::new(input.span(), "origin_block requires owner"))?,
+            addr: addr
+                .ok_or_else(|| syn::Error::new(input.span(), "origin_block requires addr"))?,
+            span,
+        })
+    }
 }
 
 fn array_of_u64(arr: &ExprArray) -> syn::Result<Vec<u64>> {
@@ -108,6 +169,37 @@ fn array_of_u64(arr: &ExprArray) -> syn::Result<Vec<u64>> {
             _ => Err(syn::Error::new_spanned(e, "expected an integer literal")),
         })
         .collect()
+}
+
+fn array_of_registers(arr: &ExprArray) -> syn::Result<Vec<String>> {
+    let registers: Vec<String> = arr
+        .elems
+        .iter()
+        .map(|e| match e {
+            Expr::Lit(el) => match &el.lit {
+                Lit::Str(value) => Ok(value.value()),
+                _ => Err(syn::Error::new_spanned(e, "expected a register string")),
+            },
+            _ => Err(syn::Error::new_spanned(e, "expected a register string")),
+        })
+        .collect::<syn::Result<_>>()?;
+    if registers
+        .iter()
+        .any(|r| !matches!(r.as_str(), "eax" | "ebx" | "ecx" | "edx" | "esi" | "edi"))
+    {
+        return Err(syn::Error::new_spanned(
+            arr,
+            "arg_registers entries must be eax, ebx, ecx, edx, esi, or edi",
+        ));
+    }
+    let unique: std::collections::HashSet<_> = registers.iter().collect();
+    if unique.len() != registers.len() {
+        return Err(syn::Error::new_spanned(
+            arr,
+            "arg_registers entries must be unique",
+        ));
+    }
+    Ok(registers)
 }
 
 impl Parse for Args {
@@ -126,6 +218,7 @@ impl Parse for Args {
             indirect_targets: Vec::new(),
             ret_targets: Vec::new(),
             iat: Vec::new(),
+            arg_registers: Vec::new(),
             unreferenced: false,
         };
         while input.peek(Token![,]) {
@@ -147,14 +240,19 @@ impl Parse for Args {
                         let msg = format!(
                             "[CG-VERIFY-E002 UNKNOWN-ATTR-FLAG] unknown flag `{other}` in \
                              #[origin(...)] — only `unreferenced` is supported as a bare flag. \
-                             Maybe you meant one of: body_from, span, blocks, block_spans, fields, globals, vtables, vcall_slots, indirect_targets, ret_targets, iat"
+                             Maybe you meant one of: body_from, span, blocks, block_spans, fields, globals, vtables, vcall_slots, indirect_targets, ret_targets, iat, arg_registers"
                         );
                         return Err(syn::Error::new(key.span(), msg));
                     }
                 }
             }
             input.parse::<Token![=]>()?;
-            let vals = array_of_u64(&input.parse::<ExprArray>()?)?;
+            let array = input.parse::<ExprArray>()?;
+            if key == "arg_registers" {
+                a.arg_registers = array_of_registers(&array)?;
+                continue;
+            }
+            let vals = array_of_u64(&array)?;
             match key.to_string().as_str() {
                 "body_from" => {
                     if vals.len() != 1 {
@@ -187,8 +285,9 @@ impl Parse for Args {
                     let msg = format!(
                         "[CG-VERIFY-E001 UNKNOWN-ATTR-KEY] unknown key `{other}` in \
                          #[origin(...)] — supported keys: body_from, span, blocks, block_spans, fields, globals, vtables, \
-                         vcall_slots, indirect_targets, ret_targets, iat (each takes \
-                         `= [0xNN, ...]`). Bare flag: unreferenced"
+                         vcall_slots, indirect_targets, ret_targets, iat, arg_registers \
+                         (numeric keys take `= [0xNN, ...]`; arg_registers takes \
+                         `= [\"eax\", ...]`). Bare flag: unreferenced"
                     );
                     return Err(syn::Error::new(key.span(), msg));
                 }
@@ -402,6 +501,77 @@ fn parse_errors_note(parse_errors: &[String]) -> Option<String> {
 #[proc_macro_attribute]
 pub fn origin(attr: TokenStream, item: TokenStream) -> TokenStream {
     verify_impl(attr, item)
+}
+
+/// Verify one reachable interior byte range owned by an existing `#[origin]`.
+///
+/// The owner must list the exact `(addr, span)` pair in `blocks` and
+/// `block_spans`. This keeps the block out of the unique-origin corpus while
+/// checking its body independently against the bytes at that interior VA.
+#[proc_macro_attribute]
+pub fn origin_block(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let args = parse_macro_input!(attr as OriginBlockAttr);
+    let block_addr = args.addr;
+    let block_span = args.span;
+    let synthetic = quote! { #block_addr, span = [#block_span], unreferenced };
+    let item2 = proc_macro2::TokenStream::from(item);
+    let Some(root) = std::env::var("REBUILD_ROOT").ok() else {
+        return verify_impl(synthetic.into(), item2.clone().into());
+    };
+    let Some(exe) = std::env::var("TARGET_EXE").ok() else {
+        return verify_impl(synthetic.into(), item2.clone().into());
+    };
+    let corpus = corpus::corpus_map(&root);
+    let Some(owner) = corpus.origin_facts_by_addr.get(&args.owner) else {
+        let err = syn::Error::new(
+            proc_macro2::Span::call_site(),
+            format!(
+                "{} owner {:#010x} is not a corpus origin",
+                error::Code::OriginBlockOwner.prefix(),
+                args.owner,
+            ),
+        )
+        .to_compile_error();
+        return quote! { #err #item2 }.into();
+    };
+    if !owner.blocks.contains(&(args.addr, args.span)) {
+        let err = syn::Error::new(
+            proc_macro2::Span::call_site(),
+            format!(
+                "{} block {:#010x} span {:#x} is not declared by owner {:#010x}",
+                error::Code::OriginBlockOwner.prefix(),
+                args.addr,
+                args.span,
+                args.owner,
+            ),
+        )
+        .to_compile_error();
+        return quote! { #err #item2 }.into();
+    }
+    let Some(pe) = load_pe_cached(&exe) else {
+        return verify_impl(synthetic.into(), item2.clone().into());
+    };
+    let known_origins = corpus.corpus.clone().into_iter().collect();
+    if let Err(reason) = analyze_opt_with_origins_and_blocks(
+        &pe,
+        args.owner,
+        true,
+        &known_origins,
+        owner.span,
+        &owner.blocks,
+    ) {
+        let err = syn::Error::new(
+            proc_macro2::Span::call_site(),
+            format!(
+                "{} owner {:#010x} does not reach its declared blocks: {reason}",
+                error::Code::OriginBlockOwner.prefix(),
+                args.owner,
+            ),
+        )
+        .to_compile_error();
+        return quote! { #err #item2 }.into();
+    }
+    verify_impl_inner(synthetic.into(), item2.into(), Some(args.owner))
 }
 
 /// Cached `(loc, pre) -> runtime target` map from TARGET_EXE's LE-07 records.
@@ -657,17 +827,37 @@ fn arg_shape_check(
         // (thiscall reads ECX; fastcall also reads EDX; cdecl/stdcall read neither). Without this,
         // a caller's stray EDX write is mistaken for an argument to a thiscall callee (a false
         // positive). A method call's receiver is the ECX `this`, so it is always skipped.
-        let (ecx_param, edx_param) = reg_params(pe, target);
         let mut bin: Vec<ArgKind> = Vec::new();
-        // A parameter position the callee declares but whose setup wasn't recovered in-block
-        // still OCCUPIES its slot: pushing `Other` (never skipped) keeps the stack args
-        // positionally aligned — skipping used to shift every stack arg left into the register
-        // positions and compare the Rust receiver against an unrelated binary stack arg.
-        if !ce.is_method && ecx_param {
-            bin.push(site.ecx.unwrap_or(ArgKind::Other));
-        }
-        if edx_param {
-            bin.push(site.edx.unwrap_or(ArgKind::Other));
+        let explicit_registers = map
+            .origin_facts_by_addr
+            .get(&target)
+            .map(|facts| &facts.arg_registers)
+            .filter(|registers| !registers.is_empty());
+        if let Some(registers) = explicit_registers {
+            // A callee may declare a verified nonstandard register ABI. Keep the declared
+            // order and retain
+            // unknown setup as Other so later register/stack parameters do not shift.
+            for register in registers {
+                bin.push(match register.as_str() {
+                    "eax" => site.eax.unwrap_or(ArgKind::Other),
+                    "ebx" => site.ebx.unwrap_or(ArgKind::Other),
+                    "ecx" => site.ecx.unwrap_or(ArgKind::Other),
+                    "edx" => site.edx.unwrap_or(ArgKind::Other),
+                    "esi" => site.esi.unwrap_or(ArgKind::Other),
+                    "edi" => site.edi.unwrap_or(ArgKind::Other),
+                    _ => ArgKind::Other,
+                });
+            }
+        } else {
+            let (ecx_param, edx_param) = reg_params(pe, target);
+            // A parameter position the callee declares but whose setup wasn't recovered
+            // in-block still OCCUPIES its slot: Other keeps stack args positionally aligned.
+            if !ce.is_method && ecx_param {
+                bin.push(site.ecx.unwrap_or(ArgKind::Other));
+            }
+            if edx_param {
+                bin.push(site.edx.unwrap_or(ArgKind::Other));
+            }
         }
         bin.extend(site.stack.iter().copied());
 
@@ -696,6 +886,14 @@ fn arg_shape_check(
 }
 
 fn verify_impl(attr: TokenStream, item: TokenStream) -> TokenStream {
+    verify_impl_inner(attr, item, None)
+}
+
+fn verify_impl_inner(
+    attr: TokenStream,
+    item: TokenStream,
+    interior_owner: Option<u64>,
+) -> TokenStream {
     let args = parse_macro_input!(attr as Args);
     let block_ranges: Vec<(u64, u64)> = args
         .blocks
@@ -787,11 +985,40 @@ fn verify_impl(attr: TokenStream, item: TokenStream) -> TokenStream {
     // all three harvests (calls, CFG keywords, hex literals) see through
     // them; anything without a single local definition stays opaque (and
     // the OPAQUE-MACRO note below still fires for it).
-    let macro_defs = std::env::var("REBUILD_ROOT")
+    let scanned_corpus = std::env::var("REBUILD_ROOT")
         .ok()
-        .map(|root| corpus::corpus_map(&root).macro_defs.clone());
+        .map(|root| corpus::corpus_map(&root));
+    let macro_defs = scanned_corpus.as_ref().map(|map| map.macro_defs.clone());
+    let mut analysis_body = fn_like.block().clone();
+    // A declared interior block executes as part of its owner. Include its
+    // source statements in the owner's facts so direct calls, operand literals,
+    // loops, and branch structure are checked against the combined machine-code
+    // graph. Keep the emitted Rust item untouched; only its verification view
+    // is combined here. Match exact (addr, span) pairs to prevent an unrelated
+    // block or a stale range from satisfying the owner.
+    if interior_owner.is_none() {
+        let declared: HashSet<(u64, u64)> = args
+            .blocks
+            .iter()
+            .copied()
+            .zip(args.block_spans.iter().copied())
+            .collect();
+        if let Some(blocks) = scanned_corpus
+            .as_ref()
+            .and_then(|map| map.origin_blocks_by_owner.get(&args.addr))
+        {
+            for (addr, span, source) in blocks {
+                if !declared.contains(&(*addr, *span)) {
+                    continue;
+                }
+                if let Ok(block) = syn::parse_str::<syn::Block>(source) {
+                    analysis_body.stmts.extend(block.stmts);
+                }
+            }
+        }
+    }
     let (facts, block_ts, fell_back) =
-        expand::expand_and_collect(fn_like.block(), macro_defs.as_ref());
+        expand::expand_and_collect(&analysis_body, macro_defs.as_ref());
     if fell_back {
         note(
             "macro expansion produced unparseable tokens; falling back \
@@ -957,7 +1184,7 @@ fn verify_impl(attr: TokenStream, item: TokenStream) -> TokenStream {
         // elsewhere, dir missing, every file failed to parse) and every
         // body-diff below would pass trivially: no rust_idents resolve, no
         // MISSING can fire, DUP-ADDR has no owners. Fail loudly instead.
-        if !map.corpus.contains(&args.addr) {
+        if interior_owner.is_none() && !map.corpus.contains(&args.addr) {
             let mut msg = format!(
                 "origin {:#010x} is not in the corpus scanned from \
                  REBUILD_ROOT={root} — wrong root, empty/missing directory, or \
@@ -1814,10 +2041,40 @@ pub fn vtable_table(input: TokenStream) -> TokenStream {
 mod tests {
     use super::{
         call_site_count_mismatches, parse_errors_note, straight_line_call_order_mismatch,
-        vtable_method_map, vtable_only_dispatch_msg, CacheKey,
+        vtable_method_map, vtable_only_dispatch_msg, CacheKey, OriginBlockAttr,
     };
     use crate::Pe;
     use quote::{quote, ToTokens};
+
+    #[test]
+    fn origin_block_metadata_parses_hex_and_requires_positive_span() {
+        let block: OriginBlockAttr =
+            syn::parse2(quote!(owner = 0xa77eb, addr = 0xa8292, span = 0x20)).unwrap();
+        assert_eq!(block.owner, 0xa77eb);
+        assert_eq!(block.addr, 0xa8292);
+        assert_eq!(block.span, 0x20);
+        assert!(syn::parse2::<OriginBlockAttr>(quote!(owner = 1, addr = 2, span = 0)).is_err());
+        assert!(syn::parse2::<OriginBlockAttr>(quote!(owner = 1, addr = 2)).is_err());
+    }
+
+    #[test]
+    fn origin_metadata_keeps_interior_block_ranges() {
+        let origin =
+            super::parse_origin_attr(quote!(0xa77eb, blocks = [0xa8292], block_spans = [0x20]))
+                .unwrap();
+        assert_eq!(origin.addr, 0xa77eb);
+        assert_eq!(origin.blocks, vec![(0xa8292, 0x20)]);
+    }
+
+    #[test]
+    fn origin_metadata_parses_explicit_register_argument_order() {
+        let origin =
+            super::parse_origin_attr(quote!(0x3f09f, arg_registers = ["eax", "edx", "edi"]))
+                .unwrap();
+        assert_eq!(origin.arg_registers, vec!["eax", "edx", "edi"]);
+        assert!(super::parse_origin_attr(quote!(0x3f09f, arg_registers = ["eip"])).is_err());
+        assert!(super::parse_origin_attr(quote!(0x3f09f, arg_registers = ["eax", "eax"])).is_err());
+    }
 
     fn order_test_corpus() -> crate::corpus::Corpus {
         use std::collections::{BTreeSet, HashMap};
@@ -1832,6 +2089,8 @@ mod tests {
             addr2name: HashMap::new(),
             addr_owners: HashMap::new(),
             bodies_by_addr: HashMap::new(),
+            origin_facts_by_addr: HashMap::new(),
+            origin_blocks_by_owner: HashMap::new(),
             corpus: [0x401020, 0x401030].into_iter().collect::<BTreeSet<_>>(),
             declared_vtables: Vec::new(),
             macro_defs: HashMap::new(),

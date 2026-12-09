@@ -1,7 +1,7 @@
 //! Tests for the compile-time LE-07 address marker.
 //!
-//! The authoritative oracle is the FALL.EXE fixup table: the record at
-//! location 0x1ec64 holds pre 0x53f and the loader writes 0x17053f.
+//! The configured executable's LE fixup table has a record at location
+//! 0x1ec64 that translates pre-fixup value 0x53f to runtime value 0x17053f.
 //! With TARGET_EXE set (the normal rebuild build) the macro must validate
 //! and emit the runtime value; without it the macro is a documented no-op.
 

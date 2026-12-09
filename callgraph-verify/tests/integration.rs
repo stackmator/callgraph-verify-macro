@@ -3,8 +3,8 @@ mod tests {
     use callgraph_verify::{
         analyze, analyze_with_origins, analyze_with_origins_and_span, cfg_fingerprint,
         cfg_fingerprint_with_span, diff_body_calls, diff_body_calls_ext,
-        diff_body_calls_ext_with_span, has_direct_branch_target, reg_params, tail_referenced,
-        ArgKind, Pe, Spec,
+        diff_body_calls_ext_with_blocks, diff_body_calls_ext_with_span, has_direct_branch_target,
+        reg_params, tail_referenced, ArgKind, Pe, Spec,
     };
     use std::collections::BTreeSet;
     use std::process::Command;
@@ -371,6 +371,28 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn test_call_site_recovers_explicit_eax_and_edx_inputs() {
+        let code = [
+            0xBA, 0x01, 0x00, 0x00, 0x00, // MOV EDX, 1
+            0xB8, 0x75, 0x06, 0x00, 0x00, // MOV EAX, 0x675
+            0xE8, 0x01, 0x00, 0x00, 0x00, // CALL entry+16
+            0xC3, // RET
+            0xC3, // target RET
+        ];
+        let pe = pe_with_code(&code);
+        let entry = pe.image_base + 0x1000;
+        let target = entry + 16;
+        let graph = analyze(&pe, entry).expect("analyze custom-register caller");
+        let site = graph
+            .call_sites
+            .iter()
+            .find(|site| site.target == target)
+            .expect("direct call site");
+        assert_eq!(site.eax, Some(ArgKind::Imm(0x675)));
+        assert_eq!(site.edx, Some(ArgKind::Imm(1)));
     }
 
     #[test]
@@ -755,6 +777,78 @@ mod tests {
         let (ecx, edx) = reg_params(&pe, entry);
         assert!(ecx, "ECX should be flagged as a parameter");
         assert!(!edx, "EDX should NOT be flagged");
+    }
+
+    #[test]
+    fn declared_interior_branch_blocks_are_not_unported_but_direct_calls_remain() {
+        let empty = BTreeSet::new();
+
+        // JNE +5; JMP short +1; NOP; RET. Both branches reach the RET at
+        // entry+5, which is separately bounded outside the owner's 4-byte span.
+        let pe = pe_with_code(&[0x74, 0x03, 0xeb, 0x01, 0x90, 0xc3]);
+        let entry = pe.image_base + 0x1000;
+        let block = entry + 5;
+        let ordinary = diff_body_calls_ext_with_span(
+            &pe,
+            &[entry],
+            &empty,
+            &[],
+            &empty,
+            &empty,
+            &empty,
+            Some(4),
+        )
+        .expect("diff owner without block declaration");
+        assert!(ordinary.unported.contains(&block));
+
+        let declared = diff_body_calls_ext_with_blocks(
+            &pe,
+            &[entry],
+            &empty,
+            &[],
+            &empty,
+            &empty,
+            &empty,
+            Some(4),
+            &[(block, 1)],
+        )
+        .expect("diff owner with declared interior block");
+        assert!(
+            !declared.unported.contains(&block),
+            "local branch block must not be listed as an unported callee: {:?}",
+            declared.unported
+        );
+
+        // JNE +7; CALL rel32 +2; RET; NOP; RET. The second RET is both a
+        // branch block and a real direct CALL target. Declaring its block
+        // range may suppress the branch-edge warning, but must never erase
+        // the direct CALL edge.
+        let pe = pe_with_code(&[
+            0x75, 0x07, // JNE entry+9
+            0xe8, 0x02, 0x00, 0x00, 0x00, // CALL entry+9
+            0xc3, // Return after CALL
+            0x90, // Unreachable gap byte
+            0xc3, // RET block
+        ]);
+        let entry = pe.image_base + 0x1000;
+        let block = entry + 9;
+        let declared = diff_body_calls_ext_with_blocks(
+            &pe,
+            &[entry],
+            &empty,
+            &[],
+            &empty,
+            &empty,
+            &empty,
+            Some(8),
+            &[(block, 1)],
+        )
+        .expect("diff owner with called interior block");
+        assert!(
+            declared.unported.contains(&block),
+            "a real direct CALL into a declared block must remain visible: {:?}",
+            declared.unported
+        );
     }
 
     /// Regression for BUG #2: a CALL in the entry block clobbers ECX, so a later
@@ -1181,7 +1275,7 @@ mod tests {
     }
 
     /// Short conditional targets must be visible to ORIGIN-UNREFERENCED.
-    /// FALL.EXE has a real `JL short 0x158d00` at `0x158d39`.
+    /// A real LE image uses a short JL branch to an interior label here.
     #[test]
     fn test_referenced_addrs_indexes_short_conditional_branch() {
         // offset 0: JL short +6 -> target = entry+8 ; 7C 06
@@ -2693,7 +2787,7 @@ mod tests {
 
     #[test]
     fn explicit_span_accepts_fallthrough_at_declared_reachable_block_boundary() {
-        let pe = pe_with_code(&[0x90, 0xc3]);
+        let pe = pe_with_code(&[0x90, 0x90, 0xc3]);
         let base = 0x0040_1000;
         let continuation = base + 1;
         let bounded = callgraph_verify::analyze_opt_with_origins_and_blocks(
@@ -2702,14 +2796,14 @@ mod tests {
             false,
             &BTreeSet::new(),
             Some(1),
-            &[(continuation, 1)],
+            &[(continuation, 1), (continuation + 1, 1)],
         )
         .expect("declared reachable block exactly at span end is a valid handoff");
         assert_eq!(bounded.entry, base);
         assert_eq!(
             bounded.instruction_ips,
-            [base, continuation].into_iter().collect()
+            [base, continuation, continuation + 1].into_iter().collect()
         );
-        assert_eq!(bounded.max_end, continuation + 1);
+        assert_eq!(bounded.max_end, continuation + 2);
     }
 }

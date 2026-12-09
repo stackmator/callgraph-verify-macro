@@ -105,8 +105,12 @@ pub struct CallSite {
     /// straight-line call-order verification.
     pub ip: u64,
     pub target: u64,
+    pub eax: Option<ArgKind>,
+    pub ebx: Option<ArgKind>,
     pub ecx: Option<ArgKind>,
     pub edx: Option<ArgKind>,
+    pub esi: Option<ArgKind>,
+    pub edi: Option<ArgKind>,
     pub stack: Vec<ArgKind>,
 }
 
@@ -407,7 +411,8 @@ fn writes_reg(instr: &Instruction, reg: Register) -> bool {
 /// Recover the argument shape of a `CALL` from the instructions preceding it in its basic block
 /// (`buf` excludes the CALL itself). Scans backward: the first `PUSH`es encountered are the
 /// left-to-right stack args (cdecl/stdcall push right-to-left, so backward order = source order),
-/// and the first writes to ECX/EDX are the fastcall/thiscall register args.
+/// and the first writes to each general-purpose register are retained for explicit custom ABI
+/// metadata as well as the standard ECX/EDX heuristic.
 pub(crate) fn recover_call_site(pe: &Pe, buf: &[Instruction], target: u64) -> CallSite {
     let mut cs = CallSite {
         target,
@@ -422,10 +427,18 @@ pub(crate) fn recover_call_site(pe: &Pe, buf: &[Instruction], target: u64) -> Ca
         }
         if instr.mnemonic() == Mnemonic::Push {
             cs.stack.push(classify_operand(pe, instr, 0));
+        } else if cs.eax.is_none() && writes_reg(instr, Register::EAX) {
+            cs.eax = Some(classify_reg_src(pe, instr));
+        } else if cs.ebx.is_none() && writes_reg(instr, Register::EBX) {
+            cs.ebx = Some(classify_reg_src(pe, instr));
         } else if cs.ecx.is_none() && writes_reg(instr, arg_reg(pe, 0)) {
             cs.ecx = Some(classify_reg_src(pe, instr));
         } else if cs.edx.is_none() && writes_reg(instr, arg_reg(pe, 1)) {
             cs.edx = Some(classify_reg_src(pe, instr));
+        } else if cs.esi.is_none() && writes_reg(instr, Register::ESI) {
+            cs.esi = Some(classify_reg_src(pe, instr));
+        } else if cs.edi.is_none() && writes_reg(instr, Register::EDI) {
+            cs.edi = Some(classify_reg_src(pe, instr));
         }
     }
     cs
@@ -783,12 +796,13 @@ pub fn analyze_opt_with_origins_and_blocks(
                 "declared interior block {block:#010x} is already covered by origin {entry:#010x}'s primary span"
             ));
         }
-        let block_graph = analyze_opt_with_origins_and_span(
+        let block_graph = analyze_opt_with_origins_and_span_handoffs(
             pe,
             block,
             translate_le,
             known_origins,
             Some(block_span),
+            &declared_block_starts,
         )?;
         if !block_graph.instruction_ips.contains(&block) {
             return Err(format!(
