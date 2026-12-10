@@ -38,9 +38,8 @@ use syn::parse::{Parse, ParseStream};
 use syn::{parse_macro_input, Expr, ExprArray, Ident, Lit, LitInt, Token};
 
 use callgraph_verify::{
-    analyze_opt_with_origins_and_blocks, analyze_opt_with_origins_and_span,
-    cfg_fingerprint_with_blocks, diff_body_calls_ext_with_blocks, reg_params, tail_referenced,
-    ArgKind, FixupStatus, Pe, Spec,
+    analyze_opt_with_origins_and_blocks, cfg_fingerprint_with_blocks,
+    diff_body_calls_ext_with_blocks, reg_params, tail_referenced, ArgKind, FixupStatus, Pe, Spec,
 };
 
 mod body;
@@ -1176,6 +1175,13 @@ fn verify_impl_inner(
         if pe.bitness() == 16 {
             known_origins = map.corpus.clone();
         }
+        // An origin_block ends by resuming its owning origin at the block
+        // span boundary. Treat that owner VA as a known handoff in the
+        // independently verified block body (also for PE32, whose ordinary
+        // origin analysis deliberately does not stop at corpus labels).
+        if let Some(owner) = interior_owner {
+            known_origins.insert(owner);
+        }
 
         // CORPUS-GAP self-check: this very function carries `#[origin(addr)]`,
         // so the scan of a correctly-configured REBUILD_ROOT MUST contain
@@ -1684,8 +1690,14 @@ fn verify_impl_inner(
             // Documented limit: taken-arm inversions WITHIN a class
             // (`==` vs `!=`) are not detectable statically — that stays a
             // hand-audit (compare each ported jcc against `--asm`).
-            match analyze_opt_with_origins_and_span(&pe, args.addr, true, &known_origins, args.span)
-            {
+            match analyze_opt_with_origins_and_blocks(
+                &pe,
+                args.addr,
+                true,
+                &known_origins,
+                args.span,
+                &block_ranges,
+            ) {
                 Ok(cg) => {
                     let signature = match &fn_like {
                         body::FnLike::Free(function) => &function.sig,

@@ -762,6 +762,8 @@ pub fn analyze_opt_with_origins_and_blocks(
     blocks: &[(u64, u64)],
 ) -> Result<CallGraph, String> {
     let declared_block_starts: BTreeSet<u64> = blocks.iter().map(|(addr, _)| *addr).collect();
+    let mut block_handoffs = declared_block_starts.clone();
+    block_handoffs.insert(entry);
     let mut combined = analyze_opt_with_origins_and_span_handoffs(
         pe,
         entry,
@@ -786,7 +788,9 @@ pub fn analyze_opt_with_origins_and_blocks(
         if !seen.insert(block) {
             return Err(format!("duplicate declared interior block {block:#010x}"));
         }
-        if !reachable.instruction_ips.contains(&block) {
+        if !reachable.instruction_ips.contains(&block)
+            && !reachable.direct_branch_targets.contains(&block)
+        {
             return Err(format!(
                 "declared interior block {block:#010x} is not reachable from origin {entry:#010x}"
             ));
@@ -802,7 +806,7 @@ pub fn analyze_opt_with_origins_and_blocks(
             translate_le,
             known_origins,
             Some(block_span),
-            &declared_block_starts,
+            &block_handoffs,
         )?;
         if !block_graph.instruction_ips.contains(&block) {
             return Err(format!(

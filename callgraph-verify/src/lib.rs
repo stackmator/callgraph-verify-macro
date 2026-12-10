@@ -618,7 +618,8 @@ pub fn diff_body_calls_ext_with_blocks(
     // origin boundaries because function entries can share a broad decode
     // span.
     let empty_boundaries = BTreeSet::new();
-    let analysis_origins = if pe.bitness() == 16 {
+    let bounded_unowned_block = span.is_some() && !corpus.contains(&primary);
+    let analysis_origins = if pe.bitness() == 16 || bounded_unowned_block {
         corpus
     } else {
         &empty_boundaries
