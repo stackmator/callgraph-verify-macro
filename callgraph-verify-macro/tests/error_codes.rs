@@ -252,14 +252,16 @@ fn setup_origin_block_testdata(manifest_dir: &Path) -> (PathBuf, PathBuf) {
     std::fs::create_dir_all(&testdata).expect("create tests/testdata");
     let pe_path = testdata.join("origin_block_pe.bin");
     let mut pe = build_synthetic_pe();
-    pe[0x200..0x206].copy_from_slice(&[0x74, 0x03, 0xeb, 0x01, 0x90, 0xc3]);
+    // The owner branches to an interior NOP block whose exact one-byte span
+    // hands off to the following RET at its exclusive end address.
+    pe[0x200..0x207].copy_from_slice(&[0x74, 0x03, 0xeb, 0x01, 0x90, 0x90, 0xc3]);
     std::fs::write(&pe_path, pe).expect("write origin_block_pe.bin");
     let corpus = testdata.join("origin_block_corpus");
     std::fs::create_dir_all(&corpus).expect("create origin_block corpus");
     std::fs::write(
         corpus.join("owner.rs"),
         "use callgraph_verify_macro::origin;\n\
-         #[origin(0x401000, unreferenced, span = [4], blocks = [0x401005], block_spans = [1])]\n\
+         #[origin(0x401000, unreferenced, span = [4], blocks = [0x401005, 0x401006], block_spans = [1, 1])]\n\
          pub fn owner() {}\n",
     )
     .expect("write origin_block owner corpus");

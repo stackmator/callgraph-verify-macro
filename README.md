@@ -160,8 +160,10 @@ The owner must be a real `#[origin]` in `REBUILD_ROOT`, and the `(addr, span)`
 pair must match one of its `blocks` / `block_spans` declarations. The block is
 not added to the unique-origin corpus. The owner analysis proves that the
 declared block is reachable; the block attribute independently runs the usual
-origin checks on its bounded body. An undeclared, unreachable, or mismatched
-block fails with E024.
+origin checks on its bounded body. The exclusive span end is an explicit
+continuation handoff, and is accepted only within this separately checked
+owner/block model. An undeclared, unreachable, or mismatched block fails with
+E024.
 
 Two real entry addresses that begin the same instruction body can share one
 authored Rust implementation. Put `body_from = [0xFIRST]` on the second free

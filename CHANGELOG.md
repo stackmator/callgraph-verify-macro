@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Allow `origin_block` analyses to hand off at the declared block's exclusive
+  end when that boundary is part of the owner's verified block map. Keep those
+  handoff boundaries scoped to the interior block so ordinary origin boundary
+  behavior is unchanged.
+
 ## [0.1.20] - 2026-12-07
 
 ### Added

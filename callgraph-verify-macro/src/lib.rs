@@ -1175,12 +1175,18 @@ fn verify_impl_inner(
         if pe.bitness() == 16 {
             known_origins = map.corpus.clone();
         }
-        // An origin_block ends by resuming its owning origin at the block
-        // span boundary. Treat that owner VA as a known handoff in the
-        // independently verified block body (also for PE32, whose ordinary
-        // origin analysis deliberately does not stop at corpus labels).
-        if let Some(owner) = interior_owner {
-            known_origins.insert(owner);
+        // An origin_block may end at an explicit continuation boundary. Its
+        // owner is verified separately against the complete reachable graph;
+        // the bounded block body therefore hands off at its exclusive span
+        // end, not at the owner's entry VA. Treat that boundary as a known
+        // handoff for this block's independent analysis (also for PE32, whose
+        // ordinary origin analysis deliberately does not stop at corpus labels).
+        if interior_owner.is_some() {
+            if let Some(span) = args.span {
+                if let Some(end) = args.addr.checked_add(span) {
+                    known_origins.insert(end);
+                }
+            }
         }
 
         // CORPUS-GAP self-check: this very function carries `#[origin(addr)]`,
@@ -1309,10 +1315,15 @@ fn verify_impl_inner(
             .chain(args.ret_targets.iter())
             .copied()
             .collect();
+        let call_boundaries = if interior_owner.is_some() {
+            &known_origins
+        } else {
+            &map.corpus
+        };
         match diff_body_calls_ext_with_blocks(
             &pe,
             &[args.addr],
-            &map.corpus,
+            call_boundaries,
             &rust_idents,
             &vtable_methods,
             &miss_satisfied,

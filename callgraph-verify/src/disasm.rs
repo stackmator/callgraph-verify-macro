@@ -764,6 +764,14 @@ pub fn analyze_opt_with_origins_and_blocks(
     let declared_block_starts: BTreeSet<u64> = blocks.iter().map(|(addr, _)| *addr).collect();
     let mut block_handoffs = declared_block_starts.clone();
     block_handoffs.insert(entry);
+    for &(block, block_span) in blocks {
+        let Some(end) = block.checked_add(block_span) else {
+            return Err(format!(
+                "interior block range overflows at {block:#010x} span {block_span:#x}"
+            ));
+        };
+        block_handoffs.insert(end);
+    }
     let mut combined = analyze_opt_with_origins_and_span_handoffs(
         pe,
         entry,
