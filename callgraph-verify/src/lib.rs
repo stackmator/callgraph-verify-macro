@@ -604,6 +604,10 @@ pub fn diff_body_calls_ext_with_blocks(
     let mut footprint = BTreeSet::new();
     let mut indirect = 0u32;
     let mut tail_targets: BTreeSet<u64> = BTreeSet::new();
+    // Instructions reached inside this origin's primary span or declared
+    // interior blocks are local control flow. Retain the decoded addresses so
+    // tail edges to an epilogue inside a block are not mislabeled unported.
+    let mut own_instruction_ips = BTreeSet::new();
     // 0.1.8: LE jump-table arms are harvested for ACCEPTANCE only. The demand
     // analysis reads tables untranslated (`analyze_opt(.., false)`), so arms
     // never become MISSING demands; the wide analysis translates them, so a
@@ -643,6 +647,7 @@ pub fn diff_body_calls_ext_with_blocks(
             local_span,
             local_blocks,
         )?;
+        own_instruction_ips.extend(cg_d.instruction_ips.iter().copied());
         for (&target, &count) in &cg_d.direct_calls {
             *direct_call_counts.entry(target).or_insert(0) += count;
         }
@@ -810,7 +815,7 @@ pub fn diff_body_calls_ext_with_blocks(
         // another body's instruction set: they are genuine call boundaries.
         // A declared interior block is also local to this origin. It is
         // verified separately and must not be reported as an unported callee.
-        if !blocks.iter().any(|(entry, _)| entry == target)
+        if !own_instruction_ips.contains(target)
             && !is_known_origin_body_ip(pe, primary, *target, corpus)
             && !disasm::is_epilogue_block(pe, *target)
         {
