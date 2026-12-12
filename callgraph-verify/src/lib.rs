@@ -36,6 +36,7 @@ pub struct Spec {
     pub addr: u64,
     calls: Option<(Vec<u64>, bool)>, // (declared, exact?)
     fields: Vec<u64>,
+    stack_offsets: Vec<u64>,
     globals: Vec<u64>,
     vtables: Vec<u64>, // in-image immediates (vtable VAs, fn ptrs, string addrs)
     vcall_slots: Vec<u64>,
@@ -268,6 +269,11 @@ impl Spec {
         self.fields = t.to_vec();
         self
     }
+    /// Declared absolute BP/SP-relative displacement magnitudes.
+    pub fn stack_offsets(mut self, t: &[u64]) -> Spec {
+        self.stack_offsets = t.to_vec();
+        self
+    }
     pub fn globals(mut self, t: &[u64]) -> Spec {
         self.globals = t.to_vec();
         self
@@ -323,6 +329,12 @@ impl Spec {
         // of a referenced pre-fixup address is faithful, not invented.
         let post = pe.fixup_post_images(&cg.globals.union(&cg.imm_addrs).copied().collect());
         present_check("field offset", &self.fields, &cg.field_offsets, &mut v);
+        present_check(
+            "stack offset",
+            &self.stack_offsets,
+            &cg.stack_offsets,
+            &mut v,
+        );
         present_check_fixup("global", &self.globals, &cg.globals, &post, &mut v);
         present_check_fixup(
             "vtable/imm addr",

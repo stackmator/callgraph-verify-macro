@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Resolve `TARGET_EXE_<PACKAGE>` and `REBUILD_ROOT_<PACKAGE>` for the Cargo
+  package being compiled; a partially configured scoped pair fails closed
+  instead of falling back to or mixing with workspace-wide values.
+
 ### Fixed
 
 - Allow `origin_block` analyses to hand off at the declared block's exclusive

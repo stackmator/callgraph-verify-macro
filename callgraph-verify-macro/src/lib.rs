@@ -17,9 +17,10 @@
 //!   `#[origin(0x0070b780, vtables = [0x00a7e38c], fields = [0xbc])]`
 //!
 //! ## Environment (set in `.cargo/config.toml` `[env]`)
-//!   * `TARGET_EXE`     — path to the binary (absent → macro is a no-op)
-//!   * `REBUILD_ROOT`   — rebuild source root for the corpus scan (absent →
-//!     the body-diff is skipped; explicit `fields=` checks still run)
+//!   * `TARGET_EXE` / `REBUILD_ROOT` — workspace-wide defaults
+//!   * `TARGET_EXE_<PACKAGE>` / `REBUILD_ROOT_<PACKAGE>` — package-scoped
+//!     pair, preferred when either scoped variable is present; `<PACKAGE>` is
+//!     `CARGO_PKG_NAME` uppercased with hyphens replaced by underscores
 //!   * `CALLGRAPH_VERIFY_REQUIRED=1` — fail closed if either input is absent
 //!
 //! Strict checks (`DUP-ADDR`, `MISSING`, `ARG-SHAPE`, `HALLUCINATED-ADDR`,
@@ -42,6 +43,25 @@ use callgraph_verify::{
     diff_body_calls_ext_with_blocks, reg_params, tail_referenced, ArgKind, FixupStatus, Pe, Spec,
 };
 
+/// Resolve gate inputs for the package currently being compiled. A package
+/// scoped pair takes precedence as a pair, so a missing scoped value cannot
+/// accidentally combine with the workspace-wide image or corpus.
+fn gate_inputs() -> (Option<String>, Option<String>) {
+    let package = std::env::var("CARGO_PKG_NAME").ok();
+    if let Some(package) = package {
+        let suffix = package.replace('-', "_").to_ascii_uppercase();
+        let exe_key = format!("TARGET_EXE_{suffix}");
+        let root_key = format!("REBUILD_ROOT_{suffix}");
+        if std::env::var_os(&exe_key).is_some() || std::env::var_os(&root_key).is_some() {
+            return (std::env::var(exe_key).ok(), std::env::var(root_key).ok());
+        }
+    }
+    (
+        std::env::var("TARGET_EXE").ok(),
+        std::env::var("REBUILD_ROOT").ok(),
+    )
+}
+
 mod body;
 mod corpus;
 pub(crate) mod error;
@@ -59,6 +79,7 @@ struct Args {
     /// Evidence-backed byte spans paired with `blocks`.
     block_spans: Vec<u64>,
     fields: Vec<u64>,
+    stack_offsets: Vec<u64>,
     globals: Vec<u64>,
     vtables: Vec<u64>,
     vcall_slots: Vec<u64>,
@@ -95,6 +116,9 @@ pub(crate) struct OriginBlockAttr {
     pub owner: u64,
     pub addr: u64,
     pub span: u64,
+    pub fields: Vec<u64>,
+    pub stack_offsets: Vec<u64>,
+    pub globals: Vec<u64>,
 }
 
 /// Parse the inner tokens of `#[origin(…)]`.
@@ -116,9 +140,27 @@ impl Parse for OriginBlockAttr {
         let mut owner = None;
         let mut addr = None;
         let mut span = None;
+        let mut fields = Vec::new();
+        let mut stack_offsets = Vec::new();
+        let mut globals = Vec::new();
         while !input.is_empty() {
             let key: Ident = input.parse()?;
             input.parse::<Token![=]>()?;
+            if key == "fields" || key == "stack_offsets" || key == "globals" {
+                let values = array_of_u64(&input.parse::<ExprArray>()?)?;
+                if key == "fields" {
+                    fields.extend(values);
+                } else if key == "stack_offsets" {
+                    stack_offsets.extend(values);
+                } else {
+                    globals.extend(values);
+                }
+                if input.is_empty() {
+                    break;
+                }
+                input.parse::<Token![,]>()?;
+                continue;
+            }
             let value = input.parse::<LitInt>()?.base10_parse::<u64>()?;
             let field = match key.to_string().as_str() {
                 "owner" => &mut owner,
@@ -127,7 +169,9 @@ impl Parse for OriginBlockAttr {
                 other => {
                     return Err(syn::Error::new(
                         key.span(),
-                        format!("unknown origin_block field `{other}`; expected owner, addr, span"),
+                        format!(
+                            "unknown origin_block field `{other}`; expected owner, addr, span, fields, stack_offsets, globals"
+                        ),
                     ));
                 }
             };
@@ -153,6 +197,9 @@ impl Parse for OriginBlockAttr {
             addr: addr
                 .ok_or_else(|| syn::Error::new(input.span(), "origin_block requires addr"))?,
             span,
+            fields,
+            stack_offsets,
+            globals,
         })
     }
 }
@@ -211,6 +258,7 @@ impl Parse for Args {
             blocks: Vec::new(),
             block_spans: Vec::new(),
             fields: Vec::new(),
+            stack_offsets: Vec::new(),
             globals: Vec::new(),
             vtables: Vec::new(),
             vcall_slots: Vec::new(),
@@ -239,7 +287,7 @@ impl Parse for Args {
                         let msg = format!(
                             "[CG-VERIFY-E002 UNKNOWN-ATTR-FLAG] unknown flag `{other}` in \
                              #[origin(...)] — only `unreferenced` is supported as a bare flag. \
-                             Maybe you meant one of: body_from, span, blocks, block_spans, fields, globals, vtables, vcall_slots, indirect_targets, ret_targets, iat, arg_registers"
+                             Maybe you meant one of: body_from, span, blocks, block_spans, fields, stack_offsets, globals, vtables, vcall_slots, indirect_targets, ret_targets, iat, arg_registers"
                         );
                         return Err(syn::Error::new(key.span(), msg));
                     }
@@ -274,6 +322,7 @@ impl Parse for Args {
                 "blocks" => a.blocks = vals,
                 "block_spans" => a.block_spans = vals,
                 "fields" => a.fields = vals,
+                "stack_offsets" => a.stack_offsets = vals,
                 "globals" => a.globals = vals,
                 "vtables" => a.vtables = vals,
                 "vcall_slots" => a.vcall_slots = vals,
@@ -284,7 +333,7 @@ impl Parse for Args {
                     let msg = format!(
                         "[CG-VERIFY-E001 UNKNOWN-ATTR-KEY] unknown key `{other}` in \
                          #[origin(...)] — supported keys: body_from, span, blocks, block_spans, fields, globals, vtables, \
-                         vcall_slots, indirect_targets, ret_targets, iat, arg_registers \
+                         stack_offsets, vcall_slots, indirect_targets, ret_targets, iat, arg_registers \
                          (numeric keys take `= [0xNN, ...]`; arg_registers takes \
                          `= [\"eax\", ...]`). Bare flag: unreferenced"
                     );
@@ -512,12 +561,23 @@ pub fn origin_block(attr: TokenStream, item: TokenStream) -> TokenStream {
     let args = parse_macro_input!(attr as OriginBlockAttr);
     let block_addr = args.addr;
     let block_span = args.span;
-    let synthetic = quote! { #block_addr, span = [#block_span], unreferenced };
+    let fields = &args.fields;
+    let globals = &args.globals;
+    let stack_offsets = &args.stack_offsets;
+    let synthetic = quote! {
+        #block_addr,
+        span = [#block_span],
+        fields = [#(#fields),*],
+        stack_offsets = [#(#stack_offsets),*],
+        globals = [#(#globals),*],
+        unreferenced
+    };
     let item2 = proc_macro2::TokenStream::from(item);
-    let Some(root) = std::env::var("REBUILD_ROOT").ok() else {
+    let (exe, root) = gate_inputs();
+    let Some(root) = root else {
         return verify_impl(synthetic.into(), item2.clone().into());
     };
-    let Some(exe) = std::env::var("TARGET_EXE").ok() else {
+    let Some(exe) = exe else {
         return verify_impl(synthetic.into(), item2.clone().into());
     };
     let corpus = corpus::corpus_map(&root);
@@ -582,7 +642,8 @@ fn post_fixup_map() -> &'static Result<std::collections::HashMap<(u64, u64), u64
     MAP.get_or_init(|| {
         // TARGET_EXE absent disables the gate too (see `origin`): keep the
         // marker compilable in that mode by falling back to the identity.
-        let Ok(exe) = std::env::var("TARGET_EXE") else {
+        let (exe, _) = gate_inputs();
+        let Some(exe) = exe else {
             eprintln!("callgraph_verify_macro: post_fixup! validation DISABLED (TARGET_EXE unset)");
             return Ok(std::collections::HashMap::new());
         };
@@ -639,7 +700,7 @@ pub fn post_fixup(input: TokenStream) -> TokenStream {
             let lit = proc_macro2::Literal::u32_unsuffixed(*target as u32);
             quote! { #lit }.into()
         }
-        None if std::env::var("TARGET_EXE").is_err() => {
+        None if gate_inputs().0.is_none() => {
             let lit = proc_macro2::Literal::u32_unsuffixed(pre as u32);
             quote! { #lit }.into()
         }
@@ -903,10 +964,14 @@ fn verify_impl_inner(
     let mut item2 = proc_macro2::TokenStream::from(item);
 
     if verification_required() {
-        let missing: Vec<&str> = ["TARGET_EXE", "REBUILD_ROOT"]
-            .into_iter()
-            .filter(|name| std::env::var_os(name).is_none())
-            .collect();
+        let (exe, root) = gate_inputs();
+        let mut missing = Vec::new();
+        if exe.is_none() {
+            missing.push("TARGET_EXE");
+        }
+        if root.is_none() {
+            missing.push("REBUILD_ROOT");
+        }
         if !missing.is_empty() {
             let err = syn::Error::new(
                 proc_macro2::Span::call_site(),
@@ -926,9 +991,10 @@ fn verify_impl_inner(
     // verifier check against the new VA. This keeps one authored body while
     // preserving an independently checked call/CFG/operand contract.
     if let Some(source_addr) = args.body_from {
-        let root = match std::env::var("REBUILD_ROOT") {
-            Ok(root) => root,
-            Err(_) => {
+        let (_, root) = gate_inputs();
+        let root = match root {
+            Some(root) => root,
+            None => {
                 let err = syn::Error::new(
                     proc_macro2::Span::call_site(),
                     "[CG-VERIFY-E022 BODY-SOURCE-UNAVAILABLE] body_from requires REBUILD_ROOT",
@@ -984,9 +1050,8 @@ fn verify_impl_inner(
     // all three harvests (calls, CFG keywords, hex literals) see through
     // them; anything without a single local definition stays opaque (and
     // the OPAQUE-MACRO note below still fires for it).
-    let scanned_corpus = std::env::var("REBUILD_ROOT")
-        .ok()
-        .map(|root| corpus::corpus_map(&root));
+    let (configured_exe, configured_root) = gate_inputs();
+    let scanned_corpus = configured_root.map(|root| corpus::corpus_map(&root));
     let macro_defs = scanned_corpus.as_ref().map(|map| map.macro_defs.clone());
     let mut analysis_body = fn_like.block().clone();
     // A declared interior block executes as part of its owner. Include its
@@ -1052,7 +1117,7 @@ fn verify_impl_inner(
         ));
     }
 
-    let Ok(exe) = std::env::var("TARGET_EXE") else {
+    let Some(exe) = configured_exe else {
         note("TARGET_EXE not set — origin verification is DISABLED for this build");
         return quote! { #item2 }.into(); // no binary configured → no-op
     };
@@ -1149,6 +1214,7 @@ fn verify_impl_inner(
     // (1) explicit declared facts, if any.
     let spec = Spec::new(args.addr)
         .fields(&args.fields)
+        .stack_offsets(&args.stack_offsets)
         .globals(&args.globals)
         .vtables(&args.vtables)
         .vcall_slots(&args.vcall_slots)
@@ -1166,7 +1232,7 @@ fn verify_impl_inner(
     let mut known_origins = std::collections::BTreeSet::new();
 
     // (2) address-only body-vs-binary diff, when the corpus root is configured.
-    if let Ok(root) = std::env::var("REBUILD_ROOT") {
+    if let Some(root) = gate_inputs().1 {
         let map = corpus::corpus_map(&root);
         // MZ16 binaries commonly place true function entries within the
         // generic 64 KiB decode span. Use the source corpus to stop at those
@@ -1538,6 +1604,7 @@ fn verify_impl_inner(
             // return PC (for example, when modelling a call-next dispatch
             // thunk) are spelling a binary-derived control-flow fact.
             referenced.extend(cg.operand_references());
+            referenced.extend(&cg.stack_offsets);
             // Fold in each tail target's own referenced addresses (globals,
             // immediates, IAT slots) — the address-side mirror of the
             // call-side wide set in `diff_body_calls`, which already counts
@@ -1944,7 +2011,8 @@ pub fn vtable_table(input: TokenStream) -> TokenStream {
 
     // Compile-time verification (no-op if the binary / corpus aren't configured).
     let mut errors: Vec<error::RichError> = Vec::new();
-    if let (Ok(exe), Ok(root)) = (std::env::var("TARGET_EXE"), std::env::var("REBUILD_ROOT")) {
+    let (exe, root) = gate_inputs();
+    if let (Some(exe), Some(root)) = (exe, root) {
         if let Some(pe) = load_pe_cached(&exe) {
             let map = corpus::corpus_map(&root);
             for (slot, lit_span, path) in &t.entries {

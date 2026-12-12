@@ -323,6 +323,11 @@ fn main() {
             print_set("vcall slots (CALL [reg+0xNN])", &cg.vcall_slots, true);
             print_set("IAT imports (CALL [abs])", &cg.iat_calls, false);
             print_set("struct field offsets ([reg+0xNN])", &cg.field_offsets, true);
+            print_set(
+                "stack offset magnitudes ([bp/sp+/-0xNN])",
+                &cg.stack_offsets,
+                true,
+            );
             print_set("globals (abs data refs)", &cg.globals, false);
             print_set(
                 "in-image immediates (vtable/fnptr/str)",

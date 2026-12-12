@@ -110,6 +110,13 @@ TARGET_EXE   = "C:/path/to/target.exe"
 REBUILD_ROOT = "C:/path/to/rebuild/source"
 ```
 
+For multi-binary workspaces, define `TARGET_EXE_<PACKAGE>` and
+`REBUILD_ROOT_<PACKAGE>` using the uppercase Cargo package name, with `-`
+replaced by `_`. If either scoped variable is present, both scoped values are
+required; the macro will not combine a scoped input with a workspace default.
+`CARGO_PKG_NAME` selects the pair for each compiling package. Keep the generic
+pair as the default for the primary crate if desired.
+
 | Variable | Unset behavior | Set-but-invalid behavior |
 |---|---|---|
 | `TARGET_EXE` | Macro is a no-op (emits a NOTE). | Hard `E004 TARGET-EXE-UNLOADABLE`. A configured-but-broken binary must never produce a green unverified build. |
@@ -393,7 +400,8 @@ Only `addr` is required.
 
 | Key | Form | Semantics |
 |---|---|---|
-| `fields` | `fields = [0x4, 0xbc]` | Field displacements the binary accesses at this origin |
+| `fields` | `fields = [0x4, 0xbc]` | Non-stack field displacements the binary accesses at this origin |
+| `stack_offsets` | `stack_offsets = [0x22, 0x11e]` | Absolute magnitudes of signed BP/SP-relative displacements |
 | `globals` | `globals = [0x00b12340]` | Absolute data addresses referenced here |
 | `vtables` | `vtables = [0x00a7e38c]` | In-image immediate addresses (vtable VA, fn ptr, string) |
 | `vcall_slots` | `vcall_slots = [0x14]` | Indirect-call slot byte offsets (`slot*4`) |

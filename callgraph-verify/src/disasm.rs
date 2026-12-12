@@ -157,6 +157,9 @@ pub struct CallGraph {
     pub iat_calls: BTreeSet<u64>,
     /// Struct-field displacements off a non-stack base register.
     pub field_offsets: BTreeSet<u64>,
+    /// Absolute magnitudes of BP/SP-relative displacements, including local
+    /// stack slots addressed through LEA. This is separate from struct fields.
+    pub stack_offsets: BTreeSet<u64>,
     /// Absolute data addresses referenced as memory operands (globals).
     pub globals: BTreeSet<u64>,
     /// In-image immediate values (vtable VAs, fn pointers, string addresses).
@@ -222,6 +225,7 @@ impl CallGraph {
         self.vcall_slots.extend(other.vcall_slots);
         self.iat_calls.extend(other.iat_calls);
         self.field_offsets.extend(other.field_offsets);
+        self.stack_offsets.extend(other.stack_offsets);
         self.globals.extend(other.globals);
         self.imm_addrs.extend(other.imm_addrs);
         self.signed_branches += other.signed_branches;
@@ -279,6 +283,26 @@ fn scan_operands(pe: &Pe, instr: &Instruction, cg: &mut CallGraph) {
                 let base = instr.memory_base();
                 let index = instr.memory_index();
                 let disp = instr.memory_displacement64();
+                if base
+                    == if pe.bitness() == 16 {
+                        Register::BP
+                    } else {
+                        Register::EBP
+                    }
+                    || base
+                        == if pe.bitness() == 16 {
+                            Register::SP
+                        } else {
+                            Register::ESP
+                        }
+                {
+                    let signed = if pe.bitness() == 16 {
+                        (disp as u16 as i16) as i64
+                    } else {
+                        (disp as u32 as i32) as i64
+                    };
+                    cg.stack_offsets.insert(signed.unsigned_abs());
+                }
                 if base == Register::None && index == Register::None {
                     // absolute `[0x...]` — a global/static data reference,
                     // except LEA, which materializes the in-image address

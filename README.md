@@ -47,6 +47,23 @@ TARGET_EXE = "C:/path/to/target.exe"   # the binary to verify against
 REBUILD_ROOT = "C:/path/to/rebuild"     # rebuild source root for the corpus scan
 ```
 
+For a workspace with more than one binary and origin corpus, use a scoped
+pair for each Cargo package. The package name is uppercased and hyphens become
+underscores; when either scoped variable is present, the macro requires both
+scoped values and will not mix them with the workspace defaults:
+
+```toml
+[env]
+TARGET_EXE = "C:/path/to/FALL.EXE"
+REBUILD_ROOT = "C:/path/to/fall_exe/src"
+TARGET_EXE_DAGGER_EXE = "C:/path/to/DAGGER.EXE"
+REBUILD_ROOT_DAGGER_EXE = "C:/path/to/dagger_exe/src"
+```
+
+The macro selects the scoped pair from Cargo's `CARGO_PKG_NAME` for the crate
+currently being compiled. This prevents one crate's binary from being checked
+against another crate's origin map.
+
 For CI jobs that must reject an unconfigured gate, also set
 `CALLGRAPH_VERIFY_REQUIRED=1`. With that setting, any `#[origin]` expansion
 fails with E023 if either `TARGET_EXE` or `REBUILD_ROOT` is missing. Without
@@ -101,12 +118,13 @@ pub unsafe fn SomeFunction(this: *mut Context, x: i32, y: i32) -> *mut Result {
 
 ### 3. Explicit facts (optional)
 
-Pin field offsets, globals, vtables, vcall slots, IAT slots:
+ Pin field offsets, stack-frame offsets, globals, vtables, vcall slots, IAT slots:
 
 ```rust
 #[origin(
     0x0070b780,
     fields = [0x4, 0x6, 0xbc],               // field offsets the binary reads/writes
+    stack_offsets = [0x22, 0x11e],           // absolute BP/SP-relative displacement magnitudes
     globals = [0x00b12340, 0x00b12350],      // global addresses
     vtables = [0x00a7e38c],                  // vtable VAs
     vcall_slots = [0x14],                    // virtual call slot indices (byte offset = slot*4)
@@ -152,7 +170,8 @@ with `origin_block` and repeat its exact owner, address, and byte span:
 ```rust
 use callgraph_verify_macro::origin_block;
 
-#[origin_block(owner = 0x00a77eb, addr = 0x00a7fe6, span = 0x5d)]
+#[origin_block(owner = 0x00a77eb, addr = 0x00a7fe6, span = 0x5d,
+               stack_offsets = [0x22], globals = [0x00b12340])]
 fn scene_graph_block(...) { ... }
 ```
 
@@ -164,6 +183,11 @@ origin checks on its bounded body. The exclusive span end is an explicit
 continuation handoff, and is accepted only within this separately checked
 owner/block model. An undeclared, unreachable, or mismatched block fails with
 E024.
+
+`origin_block` accepts `fields`, `stack_offsets`, and `globals` to pin facts
+used in that bounded block. `stack_offsets` are the absolute magnitudes of
+signed BP/SP-relative displacements, kept separate from non-stack structure
+field offsets.
 
 Two real entry addresses that begin the same instruction body can share one
 authored Rust implementation. Put `body_from = [0xFIRST]` on the second free
