@@ -1230,6 +1230,7 @@ fn verify_impl_inner(
 
     // Carry the origin boundaries into all later analysis checks as well.
     let mut known_origins = std::collections::BTreeSet::new();
+    let mut owner_block_entries = std::collections::BTreeSet::new();
 
     // (2) address-only body-vs-binary diff, when the corpus root is configured.
     if let Some(root) = gate_inputs().1 {
@@ -1251,6 +1252,20 @@ fn verify_impl_inner(
             if let Some(span) = args.span {
                 if let Some(end) = args.addr.checked_add(span) {
                     known_origins.insert(end);
+                }
+            }
+            if let Some(owner) = interior_owner {
+                known_origins.insert(owner);
+                if let (Some(facts), Some(blocks)) = (
+                    map.origin_facts_by_addr.get(&owner),
+                    map.origin_blocks_by_owner.get(&owner),
+                ) {
+                    for (addr, span, _) in blocks {
+                        if facts.blocks.contains(&(*addr, *span)) {
+                            known_origins.insert(*addr);
+                            owner_block_entries.insert(*addr);
+                        }
+                    }
                 }
             }
         }
@@ -1397,7 +1412,22 @@ fn verify_impl_inner(
             args.span,
             &block_ranges,
         ) {
-            Ok(d) => {
+            Ok(mut d) => {
+                // A separately checked owner block may branch directly to a
+                // sibling `origin_block`. That edge is an intra-function
+                // continuation, not a call to a Rust `#[origin]` function.
+                // Keep real CALLs and declared indirect targets checked; only
+                // discharge branch-only demands at verified owner block starts.
+                for target in &owner_block_entries {
+                    if d.direct_call_counts.contains_key(target)
+                        || args.indirect_targets.contains(target)
+                        || args.ret_targets.contains(target)
+                    {
+                        continue;
+                    }
+                    d.missing.retain(|missing| missing != target);
+                    d.unported.retain(|unported| unported != target);
+                }
                 if let Some((binary_order, rust_order)) = straight_line_call_order_mismatch(
                     &d,
                     &facts.exprs,
