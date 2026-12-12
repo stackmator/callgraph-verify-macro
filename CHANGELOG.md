@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Accept declared `origin_block` exclusive-end addresses in E015 operand
+  checks, allowing a port to spell a verified fallthrough PC without treating
+  it as an invented in-image address.
 - Allow `origin_block` analyses to hand off at the declared block's exclusive
   end when that boundary is part of the owner's verified block map. Keep those
   handoff boundaries scoped to the interior block so ordinary origin boundary

@@ -1605,6 +1605,24 @@ fn verify_impl_inner(
             // thunk) are spelling a binary-derived control-flow fact.
             referenced.extend(cg.operand_references());
             referenced.extend(&cg.stack_offsets);
+            // Explicitly bounded origin blocks may hand off at their
+            // exclusive end. The boundary is derived from the verified
+            // (address, span) declaration, so spelling it as the resulting
+            // guest IP is grounded even when it is only a fallthrough and
+            // therefore is not an encoded branch operand.
+            if interior_owner.is_some() {
+                if let Some(span) = args.span {
+                    if let Some(end) = args.addr.checked_add(span) {
+                        referenced.insert(end);
+                    }
+                }
+            } else {
+                referenced.extend(
+                    block_ranges
+                        .iter()
+                        .filter_map(|(addr, span)| addr.checked_add(*span)),
+                );
+            }
             // Fold in each tail target's own referenced addresses (globals,
             // immediates, IAT slots) — the address-side mirror of the
             // call-side wide set in `diff_body_calls`, which already counts
