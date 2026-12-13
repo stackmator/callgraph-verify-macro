@@ -966,17 +966,38 @@ fn verify_impl_inner(
     if verification_required() {
         let (exe, root) = gate_inputs();
         let mut missing = Vec::new();
+        let package = std::env::var("CARGO_PKG_NAME").ok();
+        let scoped = package.as_ref().map(|name| {
+            let suffix = name.replace('-', "_").to_ascii_uppercase();
+            (
+                format!("TARGET_EXE_{suffix}"),
+                format!("REBUILD_ROOT_{suffix}"),
+            )
+        });
+        let use_scoped = scoped.as_ref().is_some_and(|(exe, root)| {
+            std::env::var_os(exe).is_some() || std::env::var_os(root).is_some()
+        });
+        let (exe_name, root_name) = if use_scoped {
+            let (exe, root) = scoped.as_ref().expect("scoped keys exist");
+            (exe.as_str(), root.as_str())
+        } else {
+            ("TARGET_EXE", "REBUILD_ROOT")
+        };
         if exe.is_none() {
-            missing.push("TARGET_EXE");
+            missing.push(exe_name);
         }
         if root.is_none() {
-            missing.push("REBUILD_ROOT");
+            missing.push(root_name);
         }
         if !missing.is_empty() {
+            let package_context = package
+                .as_deref()
+                .map(|name| format!(" for Cargo package `{name}`"))
+                .unwrap_or_default();
             let err = syn::Error::new(
                 proc_macro2::Span::call_site(),
                 format!(
-                    "[CG-VERIFY-E023 VERIFICATION-REQUIRED] verification is required, but {} {} unset; configure both TARGET_EXE and REBUILD_ROOT",
+                    "[CG-VERIFY-E023 VERIFICATION-REQUIRED] verification is required{package_context}, but {} {} unset; configure the matching executable and source-root variables in .cargo/config.toml [env]",
                     missing.join(" and "),
                     if missing.len() == 1 { "is" } else { "are" }
                 ),
