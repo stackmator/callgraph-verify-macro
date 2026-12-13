@@ -1417,11 +1417,17 @@ fn verify_impl_inner(
             .chain(args.ret_targets.iter())
             .copied()
             .collect();
-        let call_boundaries = if interior_owner.is_some() {
-            &known_origins
-        } else {
-            &map.corpus
-        };
+        // A bounded origin_block is present in `known_origins` as an internal
+        // continuation target, but it is not a full PE32 origin. Remove only
+        // the block's own start from the call-diff analyzer's origin set so
+        // its explicit span remains active; retain it in the separate owner
+        // block set below for branch classification. Keep all sibling blocks,
+        // owner origins, and the exclusive span-end handoff as boundaries.
+        let mut interior_call_boundaries = interior_owner.map(|_| known_origins.clone());
+        if let Some(boundaries) = &mut interior_call_boundaries {
+            boundaries.remove(&args.addr);
+        }
+        let call_boundaries = interior_call_boundaries.as_ref().unwrap_or(&map.corpus);
         match diff_body_calls_ext_with_blocks(
             &pe,
             &[args.addr],
