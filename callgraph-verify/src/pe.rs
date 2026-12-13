@@ -580,6 +580,18 @@ impl Pe {
                 }
             }
         }
+        if self.is_le {
+            // DOS/4GW handlers can be installed as a far pointer built from
+            // `CS` plus a 32-bit module-relative code offset. Such an offset
+            // is not the flat VA of the target, so the dword scan above finds
+            // the offset but misses the relocated code address. Recognize the
+            // concrete frame-store shape `mov r16,cs; mov [bp+N+4],r16;
+            // mov r32,imm32; mov [bp+N],r32` and resolve the offset against
+            // the executable object's load base. This is deliberately tied to
+            // an adjacent selector:offset pair rather than widening every
+            // in-image immediate by the object's base.
+            out.extend(self.le_cs_relative_far_pointer_targets());
+        }
         // Widen with the post-fixup images of those pre-fixup values: an LE
         // 07 record rewrites these dwords at load, so the RUNTIME address the
         // port bakes (e.g. post 0x74ABA for a stored link-time 0x64ABA slot
@@ -604,6 +616,130 @@ impl Pe {
         for &(_, t) in &self.fixup_rel32 {
             if (lo..hi).contains(&t) {
                 out.insert(t as u32);
+            }
+        }
+        out
+    }
+
+    fn le_cs_relative_far_pointer_targets(&self) -> BTreeSet<u32> {
+        use iced_x86::{Decoder, DecoderOptions, FlowControl, Mnemonic, OpKind, Register};
+
+        let mut out = BTreeSet::new();
+        let gpr16 = [
+            Register::AX,
+            Register::CX,
+            Register::DX,
+            Register::BX,
+            Register::SP,
+            Register::BP,
+            Register::SI,
+            Register::DI,
+        ];
+        let gpr32 = [
+            Register::EAX,
+            Register::ECX,
+            Register::EDX,
+            Register::EBX,
+            Register::ESP,
+            Register::EBP,
+            Register::ESI,
+            Register::EDI,
+        ];
+
+        for sec in self
+            .sections
+            .iter()
+            .filter(|section| section.is_executable())
+        {
+            let start = sec.raw_offset as usize;
+            let end = (start + sec.raw_size as usize).min(self.data.len());
+            if start >= end {
+                continue;
+            }
+            let blob = &self.data[start..end];
+            let sec_va = self.image_base + sec.virtual_address as u64;
+
+            // Decode at every byte boundary. The raw section can contain
+            // alternate entries and data, so a single linear decode would
+            // skip valid instruction sequences after the first embedded byte
+            // that is not code. False pattern matches only widen this
+            // unreferenced-origin accept set; the body call gate remains the
+            // authority for translated calls.
+            for offset in 0..blob.len() {
+                let mut decoder = Decoder::with_ip(
+                    self.bitness,
+                    &blob[offset..],
+                    sec_va + offset as u64,
+                    DecoderOptions::NONE,
+                );
+                let mut ins = [iced_x86::Instruction::default(); 4];
+                let mut valid = true;
+                for instruction in &mut ins {
+                    if !decoder.can_decode() {
+                        valid = false;
+                        break;
+                    }
+                    *instruction = decoder.decode();
+                    if instruction.is_invalid() || instruction.flow_control() != FlowControl::Next {
+                        valid = false;
+                        break;
+                    }
+                }
+                if !valid
+                    || ins
+                        .iter()
+                        .any(|instruction| instruction.mnemonic() != Mnemonic::Mov)
+                {
+                    continue;
+                }
+
+                // First two instructions store CS into a frame word.
+                if ins[0].op0_kind() != OpKind::Register
+                    || ins[0].op1_kind() != OpKind::Register
+                    || ins[0].op1_register() != Register::CS
+                    || !gpr16.contains(&ins[0].op0_register())
+                    || ins[1].op0_kind() != OpKind::Memory
+                    || ins[1].op1_kind() != OpKind::Register
+                    || ins[1].op1_register() != ins[0].op0_register()
+                    || ins[1].memory_base() != Register::EBP
+                    || ins[1].memory_index() != Register::None
+                {
+                    continue;
+                }
+
+                // Then store a code offset immediately below that selector.
+                if ins[2].op0_kind() != OpKind::Register
+                    || !gpr32.contains(&ins[2].op0_register())
+                    || !matches!(ins[2].op1_kind(), OpKind::Immediate8 | OpKind::Immediate32)
+                    || ins[3].op0_kind() != OpKind::Memory
+                    || ins[3].op1_kind() != OpKind::Register
+                    || ins[3].op1_register() != ins[2].op0_register()
+                    || ins[3].memory_base() != Register::EBP
+                    || ins[3].memory_index() != Register::None
+                {
+                    continue;
+                }
+                let selector_displacement = ins[1].memory_displacement64() as i64;
+                let Some(offset_displacement) = selector_displacement.checked_sub(4) else {
+                    continue;
+                };
+                if ins[3].memory_displacement64() as i64 != offset_displacement {
+                    continue;
+                }
+
+                let code_offset = match ins[2].op1_kind() {
+                    OpKind::Immediate8 => u64::from(ins[2].immediate8()),
+                    OpKind::Immediate32 => u64::from(ins[2].immediate32()),
+                    _ => continue,
+                };
+                let target = sec_va.saturating_add(code_offset);
+                if target <= u64::from(u32::MAX)
+                    && self
+                        .section_of(target)
+                        .is_some_and(|target_section| target_section.is_executable())
+                {
+                    out.insert(target as u32);
+                }
             }
         }
         out
