@@ -70,6 +70,11 @@ fails with E023 if either `TARGET_EXE` or `REBUILD_ROOT` is missing. Without
 it, the attribute retains its passthrough behavior when `TARGET_EXE` is absent,
 which is useful for downstream builds that intentionally do not run the gate.
 
+For multi-binary workspaces that must never verify against another package's
+image, also set `CALLGRAPH_VERIFY_SCOPED_REQUIRED=1`. In required mode this
+disables workspace-default fallback: every package containing `#[origin]`
+must provide its own complete scoped pair, or expansion fails with E023.
+
 Strict checks (`DUP-ADDR`, `MISSING`, `ARG-SHAPE`, `HALLUCINATED-ADDR`, `CFG`)
 are always on. Earlier versions had `STRICT_*=0` / `DUP_STRICT=0` escape
 hatches — those are removed. AI agents were flipping them off to silence

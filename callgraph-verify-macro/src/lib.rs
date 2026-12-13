@@ -22,6 +22,8 @@
 //!     pair, preferred when either scoped variable is present; `<PACKAGE>` is
 //!     `CARGO_PKG_NAME` uppercased with hyphens replaced by underscores
 //!   * `CALLGRAPH_VERIFY_REQUIRED=1` — fail closed if either input is absent
+//!   * `CALLGRAPH_VERIFY_SCOPED_REQUIRED=1` — never fall back to workspace
+//!     defaults when this package has no scoped pair
 //!
 //! Strict checks (`DUP-ADDR`, `MISSING`, `ARG-SHAPE`, `HALLUCINATED-ADDR`,
 //! `CFG`) are always on. There used to be `DUP_STRICT=0`,
@@ -48,13 +50,20 @@ use callgraph_verify::{
 /// accidentally combine with the workspace-wide image or corpus.
 fn gate_inputs() -> (Option<String>, Option<String>) {
     let package = std::env::var("CARGO_PKG_NAME").ok();
+    let scoped_required = scoped_inputs_required();
     if let Some(package) = package {
         let suffix = package.replace('-', "_").to_ascii_uppercase();
         let exe_key = format!("TARGET_EXE_{suffix}");
         let root_key = format!("REBUILD_ROOT_{suffix}");
-        if std::env::var_os(&exe_key).is_some() || std::env::var_os(&root_key).is_some() {
+        if scoped_required
+            || std::env::var_os(&exe_key).is_some()
+            || std::env::var_os(&root_key).is_some()
+        {
             return (std::env::var(exe_key).ok(), std::env::var(root_key).ok());
         }
+    }
+    if scoped_required {
+        return (None, None);
     }
     (
         std::env::var("TARGET_EXE").ok(),
@@ -974,9 +983,10 @@ fn verify_impl_inner(
                 format!("REBUILD_ROOT_{suffix}"),
             )
         });
-        let use_scoped = scoped.as_ref().is_some_and(|(exe, root)| {
-            std::env::var_os(exe).is_some() || std::env::var_os(root).is_some()
-        });
+        let use_scoped = scoped_inputs_required()
+            || scoped.as_ref().is_some_and(|(exe, root)| {
+                std::env::var_os(exe).is_some() || std::env::var_os(root).is_some()
+            });
         let (exe_name, root_name) = if use_scoped {
             let (exe, root) = scoped.as_ref().expect("scoped keys exist");
             (exe.as_str(), root.as_str())
@@ -1980,6 +1990,15 @@ fn verify_impl_inner(
 /// omit those inputs and still use the attribute as a passthrough.
 fn verification_required() -> bool {
     std::env::var("CALLGRAPH_VERIFY_REQUIRED")
+        .map(|value| matches!(value.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false)
+}
+
+/// Require a package-scoped executable/corpus pair instead of accepting the
+/// workspace-wide defaults. Useful when one workspace contains multiple
+/// binaries with unrelated origin address spaces.
+fn scoped_inputs_required() -> bool {
+    std::env::var("CALLGRAPH_VERIFY_SCOPED_REQUIRED")
         .map(|value| matches!(value.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
         .unwrap_or(false)
 }
