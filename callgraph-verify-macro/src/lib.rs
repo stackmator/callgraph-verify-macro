@@ -49,26 +49,32 @@ use callgraph_verify::{
 /// scoped pair takes precedence as a pair, so a missing scoped value cannot
 /// accidentally combine with the workspace-wide image or corpus.
 fn gate_inputs() -> (Option<String>, Option<String>) {
-    let package = std::env::var("CARGO_PKG_NAME").ok();
-    let scoped_required = scoped_inputs_required();
+    resolve_gate_inputs(
+        std::env::var("CARGO_PKG_NAME").ok().as_deref(),
+        scoped_inputs_required(),
+        |key| std::env::var(key).ok(),
+    )
+}
+
+fn resolve_gate_inputs(
+    package: Option<&str>,
+    scoped_required: bool,
+    mut get: impl FnMut(&str) -> Option<String>,
+) -> (Option<String>, Option<String>) {
     if let Some(package) = package {
         let suffix = package.replace('-', "_").to_ascii_uppercase();
         let exe_key = format!("TARGET_EXE_{suffix}");
         let root_key = format!("REBUILD_ROOT_{suffix}");
-        if scoped_required
-            || std::env::var_os(&exe_key).is_some()
-            || std::env::var_os(&root_key).is_some()
-        {
-            return (std::env::var(exe_key).ok(), std::env::var(root_key).ok());
+        let exe = get(&exe_key);
+        let root = get(&root_key);
+        if scoped_required || exe.is_some() || root.is_some() {
+            return (exe, root);
         }
     }
     if scoped_required {
         return (None, None);
     }
-    (
-        std::env::var("TARGET_EXE").ok(),
-        std::env::var("REBUILD_ROOT").ok(),
-    )
+    (get("TARGET_EXE"), get("REBUILD_ROOT"))
 }
 
 mod body;
@@ -2225,11 +2231,62 @@ pub fn vtable_table(input: TokenStream) -> TokenStream {
 #[cfg(test)]
 mod tests {
     use super::{
-        call_site_count_mismatches, parse_errors_note, straight_line_call_order_mismatch,
-        vtable_method_map, vtable_only_dispatch_msg, CacheKey, OriginBlockAttr,
+        call_site_count_mismatches, parse_errors_note, resolve_gate_inputs,
+        straight_line_call_order_mismatch, vtable_method_map, vtable_only_dispatch_msg, CacheKey,
+        OriginBlockAttr,
     };
     use crate::Pe;
     use quote::{quote, ToTokens};
+
+    #[test]
+    fn scoped_gate_inputs_select_the_current_package_pair() {
+        let vars = [
+            ("TARGET_EXE_FALL_EXE", "fall.exe"),
+            ("REBUILD_ROOT_FALL_EXE", "fall/src"),
+            ("TARGET_EXE_DAGGER_EXE", "dagger.exe"),
+            ("REBUILD_ROOT_DAGGER_EXE", "dagger/src"),
+            ("TARGET_EXE", "workspace.exe"),
+            ("REBUILD_ROOT", "workspace/src"),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .collect::<std::collections::HashMap<_, _>>();
+
+        let selected = resolve_gate_inputs(Some("dagger-exe"), true, |key| vars.get(key).cloned());
+        assert_eq!(
+            selected,
+            (Some("dagger.exe".into()), Some("dagger/src".into()))
+        );
+    }
+
+    #[test]
+    fn partial_scoped_gate_pair_does_not_mix_with_workspace_defaults() {
+        let vars = [
+            ("TARGET_EXE_DAGGER_EXE", "dagger.exe"),
+            ("TARGET_EXE", "workspace.exe"),
+            ("REBUILD_ROOT", "workspace/src"),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .collect::<std::collections::HashMap<_, _>>();
+
+        let selected = resolve_gate_inputs(Some("dagger-exe"), false, |key| vars.get(key).cloned());
+        assert_eq!(selected, (Some("dagger.exe".into()), None));
+    }
+
+    #[test]
+    fn scoped_required_never_falls_back_for_an_unconfigured_package() {
+        let vars = [
+            ("TARGET_EXE", "workspace.exe"),
+            ("REBUILD_ROOT", "workspace/src"),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .collect::<std::collections::HashMap<_, _>>();
+
+        let selected = resolve_gate_inputs(Some("new-crate"), true, |key| vars.get(key).cloned());
+        assert_eq!(selected, (None, None));
+    }
 
     #[test]
     fn origin_block_metadata_parses_hex_and_requires_positive_span() {
