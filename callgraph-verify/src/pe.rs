@@ -608,6 +608,13 @@ impl Pe {
         // Widening the accept-set can never false-positive a real entry
         // (same over-approximation invariant as the scans above).
         if !self.fixup_posts.is_empty() {
+            // The fixup record itself establishes a reference even when the
+            // link-time operand is outside the loaded image range.
+            for &(_, post) in &self.fixup_posts {
+                if (lo..hi).contains(&post) {
+                    out.insert(post as u32);
+                }
+            }
             let pres: BTreeSet<u64> = out.iter().map(|&v| v as u64).collect();
             for post in self.fixup_post_images(&pres) {
                 if (lo..hi).contains(&post) {
@@ -1429,6 +1436,17 @@ mod tests {
             !refs.contains(&0x10999),
             "garbage address must stay unreferenced"
         );
+    }
+
+    #[test]
+    fn le_fixup_target_is_referenced_when_pre_is_outside_image() {
+        let mut data = build_fixup_le();
+        // The operand at module offset 0x10 now contains a small pre-fixup
+        // value. The LE record still names object 1, offset 0x500.
+        data[0x410..0x414].copy_from_slice(&0x400u32.to_le_bytes());
+        let pe = Pe::parse(data).expect("synthetic LE");
+        assert!(pe.fixup_sites().contains(&(0x10010, 0x400, 0x10500)));
+        assert!(pe.referenced_addrs().contains(&0x10500));
     }
 
     #[test]
