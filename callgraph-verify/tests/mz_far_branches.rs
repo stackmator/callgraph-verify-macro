@@ -42,3 +42,11 @@ fn same_cs_mz_far_jump_uses_module_offset() {
     assert!(graph.direct_branch_targets.contains(&0x20));
     assert!(pe.referenced_addrs().contains(&0x20));
 }
+
+#[test]
+fn mz_loader_entry_is_referenced_without_an_incoming_call() {
+    let mut module = vec![0x90; 0x40];
+    module[0x20] = 0xc3;
+    let pe = flat_mz(&module, 0x20);
+    assert!(pe.referenced_addrs().contains(&0x20));
+}

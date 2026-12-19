@@ -433,6 +433,11 @@ impl Pe {
         let (lo, hi) = self.image_range();
         let mut out: std::collections::HashSet<u32> = std::collections::HashSet::new();
         if self.is_mz {
+            // The DOS loader transfers control to CS:IP from the MZ header.
+            // This entry need not have any incoming instruction or stored pointer.
+            if let Some(entry) = self.entry_point().filter(|entry| (lo..hi).contains(entry)) {
+                out.insert(entry as u32);
+            }
             // Keep the conservative module scan so existing reachable and
             // table-like references remain accepted even when they are not
             // reachable from the DOS header entry.
