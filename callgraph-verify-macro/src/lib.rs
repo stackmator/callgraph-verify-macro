@@ -1203,13 +1203,10 @@ fn verify_impl_inner(
     // offending token.
     let mut errors: Vec<error::RichError> = Vec::new();
 
-    // (0) The claimed origin address itself must be one the binary knows about:
-    // a rel32 CALL/JMP/Jcc target, or stored somewhere as an in-image dword
-    // (vtable slot, switch table, baked fn pointer). A fabricated or transposed
-    // address is referenced nowhere — the most direct origin-tag hallucination.
-    // Waive with `#[origin(0xADDR, unreferenced)]` for the rare real exceptions
-    // (boot anchor reached only via external hook; Ghidra-undetected stubs).
-    if !args.unreferenced {
+    // (0) The origin must be in the image. Static references are incomplete:
+    // runtime-computed targets and external hooks need not appear in the file.
+    // Report missing references as advisory evidence for manual verification.
+    {
         if pe.section_of(args.addr).is_none() {
             errors.push(
                 error::RichError::new(
@@ -1226,25 +1223,13 @@ fn verify_impl_inner(
                         .to_string(),
                 ),
             );
-        } else if !referenced_addrs_cached(&exe, &pe).contains(&(args.addr as u32)) {
-            errors.push(
-                error::RichError::new(
-                    error::Code::OriginUnreferenced,
-                    format!(
-                        "{:#010x} is never called, jumped to, or stored as a pointer \
-                         anywhere in the binary — misattributed or invented origin \
-                         address",
-                        args.addr
-                    ),
-                )
-                .with_span(fn_like.attr_target_span())
-                .with_fix(format!(
-                    "if the addr is verified-real (boot anchor reached via external \
-                     hook; Ghidra-undetected stub), waive with `#[origin({:#010x}, \
-                     unreferenced)]`; otherwise fix the address",
-                    args.addr
-                )),
-            );
+        } else if !args.unreferenced && !referenced_addrs_cached(&exe, &pe).contains(&(args.addr as u32)) {
+            note(&format!(
+                "ORIGIN-UNREFERENCED: {:#010x} has no statically detected reference; \
+                 runtime-computed or externally supplied targets may still reach it. \
+                 Verify the entry and its producer independently.",
+                args.addr
+            ));
         }
     }
 

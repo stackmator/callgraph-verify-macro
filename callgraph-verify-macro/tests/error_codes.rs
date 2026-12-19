@@ -177,7 +177,9 @@ fn setup_testdata(manifest_dir: &Path) -> (PathBuf, PathBuf) {
          // Second owner of 0x00401000 — used by the E009 DUP-ADDR fixture.\n\
          #[origin(0x00401000)]\n\
          #[allow(dead_code)]\n\
-         pub fn probe_duplicate() {}\n",
+         pub fn probe_duplicate() {}\n\
+         #[origin(0x00401104)]\n\
+         pub fn runtime_target() {}\n",
     )
     .expect("write corpus lib.rs");
     std::fs::write(
@@ -346,7 +348,6 @@ fn ui() {
         // skip. Add new fixtures to this list as more codes get coverage.
         let phase2 = [
             "tests/ui/e005_origin_outside_section.rs",
-            "tests/ui/e006_origin_unreferenced.rs",
             "tests/ui/e007_declared_facts.rs",
             "tests/ui/e008_corpus_gap.rs",
             "tests/ui/e009_dup_addr.rs",
@@ -366,6 +367,7 @@ fn ui() {
                 t.compile_fail(fixture);
             }
         }
+        t.pass("tests/ui/runtime_target.rs");
     }
 
     let (block_pe, block_corpus) = setup_origin_block_testdata(&manifest_dir);

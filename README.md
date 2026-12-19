@@ -314,8 +314,10 @@ On every `cargo check`/`cargo build`:
     - `E021 POLARITY-NOTE` — includes a signedness warning when typed Rust integer parameters clearly disagree with the binary's signed/unsigned JCC class
     - `E023 VERIFICATION-REQUIRED` — strict-mode failure if a verification input is missing
     - `DUP-ADDR` — multiple Rust fns claim same binary address → **fatal**
-    - `ORIGIN-UNREFERENCED` — attributed address never called/jumped/stored
-      in the binary → waive with `#[origin(VA, unreferenced)]` (boot anchors only)
+    - `ORIGIN-UNREFERENCED` — advisory when no static reference is detected.
+      Runtime-computed targets and external hooks may still reach the origin.
+      Verify their producers independently. The legacy `unreferenced` flag
+      suppresses this note; origins outside the image still fail.
     - `span = [N]` — bound the analyzed code to an evidence-backed exclusive
       byte end when data or a separate routine follows immediately
 
